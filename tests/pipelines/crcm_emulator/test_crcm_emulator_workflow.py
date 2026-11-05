@@ -58,7 +58,7 @@ def test_crcm_to_zarr_from_config_initialize_zarr():
 
 def test_crcm_to_zarr_from_config_call():
     with tempfile.TemporaryDirectory() as tmp_dir:
-        mock_crcm_data(tmp_dir)
+        mock_crcm_data(tmp_dir, earliest_archive_start_year=2011, latest_archive_start_year=2015)
         config = CRCMEmulatorConfig(
             paths=CRCMEmulatorPathsConfig(
                 crcm_data=Path(tmp_dir),
@@ -97,7 +97,7 @@ def test_crcm_to_zarr_from_config_call():
 
 def test_crcm_to_zarr_from_config_call_end_of_historical_period():
     with tempfile.TemporaryDirectory() as tmp_dir:
-        mock_crcm_data(tmp_dir)
+        mock_crcm_data(tmp_dir, earliest_archive_start_year=2011, latest_archive_start_year=2015)
         config = CRCMEmulatorConfig(
             paths=CRCMEmulatorPathsConfig(
                 crcm_data=Path(tmp_dir),
@@ -134,7 +134,7 @@ def test_crcm_to_zarr_from_config_call_end_of_historical_period():
 
 def test_crcm_to_zarr_from_config_call_end_of_ssp_period():
     with tempfile.TemporaryDirectory() as tmp_dir:
-        mock_crcm_data(tmp_dir)
+        mock_crcm_data(tmp_dir, earliest_archive_start_year=2011, latest_archive_start_year=2015)
         config = CRCMEmulatorConfig(
             paths=CRCMEmulatorPathsConfig(
                 crcm_data=Path(tmp_dir),

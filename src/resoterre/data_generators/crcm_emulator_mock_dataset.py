@@ -1,6 +1,7 @@
 """Module for generating mock CRCM emulator data."""
 
 import logging
+import shutil
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -8,7 +9,12 @@ import numpy as np
 import xarray
 from torch.utils import data as td
 
+from resoterre.datasets.cmip6.cmip6_utils import gcm_calendars
 from resoterre.datasets.crcm.crcm_utils import crcm_north_america_grid_coordinates
+from resoterre.pipelines.crcm_emulator.crcm_emulator_zarr import (
+    crcm_emulator_input_format,
+    crcm_emulator_output_format,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -114,7 +120,12 @@ def mock_emissions(path_output: Path | str, allow_overwrite: bool = False) -> No
         path_ssp.write_text(ssp_ghg)
 
 
-def mock_crcm_data(path_output: Path | str, allow_overwrite: bool = False) -> None:
+def mock_crcm_data(
+    path_output: Path | str,
+    allow_overwrite: bool = False,
+    earliest_archive_start_year: int = 2001,
+    latest_archive_start_year: int = 2021,
+) -> None:
     """
     Generate mock CRCM data for the CRCM emulator.
 
@@ -124,15 +135,24 @@ def mock_crcm_data(path_output: Path | str, allow_overwrite: bool = False) -> No
         Path to the output directory where mock data will be stored.
     allow_overwrite : bool, optional
         Whether to allow overwriting existing files, by default False.
+    earliest_archive_start_year : int
+        The earliest starting year for the mock data.
+    latest_archive_start_year : int
+        The latest starting year for the mock data.
     """
+    archive_start_years = list(range(1951, 2012, 5)) + [2015] + list(range(2016, 2097, 5))
+    if earliest_archive_start_year not in archive_start_years or latest_archive_start_year not in archive_start_years:
+        raise ValueError(f"Invalid archive start years: {earliest_archive_start_year}, {latest_archive_start_year}")
     rlon, rlat, lon, lat = crcm_north_america_grid_coordinates()
     for scenario in ["historical", "ssp245"]:
-        # Currently only generating subset of years around historical ssp dates
         if scenario == "historical":
-            years = list(range(2001, 2012, 5))
+            years = list(range(earliest_archive_start_year, min(latest_archive_start_year, 2012), 5))
             version = "v2-r1"
         else:
-            years = [2015] + list(range(2016, 2022, 5))
+            years = []
+            if earliest_archive_start_year <= 2015:
+                years = [2015]
+            years += list(range(max(2016, earliest_archive_start_year), latest_archive_start_year + 1, 5))
             version = "v1-r1"
         path_data = Path(
             path_output, "CNRM-ESM2-1", scenario, "r1i1p1f2", "CRCM5-SN", version, "day", "tas", "v20260508"
@@ -182,6 +202,69 @@ def mock_crcm_data(path_output: Path | str, allow_overwrite: bool = False) -> No
                         },
                     },
                 )
+
+
+def mock_gcm_preprocessing_data(path_output: Path, allow_overwrite: bool = False) -> None:
+    """
+    Mock GCM preprocessing data.
+
+    Parameters
+    ----------
+    path_output : Path
+        Path to the output directory.
+    allow_overwrite : bool
+        Whether to allow overwriting existing data, by default False.
+    """
+    path_output.mkdir(parents=True, exist_ok=True)
+    mock_emissions(path_output, allow_overwrite=allow_overwrite)
+    zarr_path = Path(path_output, "crcm_emulator_input_CNRM-ESM2-1_historical_r1i1p1f2.zarr")
+    if allow_overwrite and zarr_path.is_dir():
+        shutil.rmtree(zarr_path)
+    elif not allow_overwrite and zarr_path.is_dir():
+        return
+    crcm_emulator_input_format(
+        path_output=zarr_path,
+        start_datetime=datetime(1951, 1, 1),
+        end_datetime=datetime(2100, 12, 31),
+        expected_variables=["ta", "tas"],
+        institution="unknown",
+        tile_size=608,
+        coarsen_factor=8,
+        calendar=gcm_calendars["CNRM-ESM2-1"],
+        path_emissions=[Path(path_output, "greenhouse_gases_hist3.dat"), Path(path_output, "GHG_SSP245.dat")],
+        chunk_size=8,
+    )
+    # ToDo: fill with some dummy data.
+
+
+def mock_crcm_preprocessing_data(path_output: Path, allow_overwrite: bool = False) -> None:
+    """
+    Mock CRCM preprocessing data.
+
+    Parameters
+    ----------
+    path_output : Path
+        Path to the output directory.
+    allow_overwrite : bool
+        Whether to allow overwriting existing data, by default False.
+    """
+    path_output.mkdir(parents=True, exist_ok=True)
+    zarr_path = Path(path_output, "crcm_emulator_output_CNRM-ESM2-1_historical_r1i1p1f2.zarr")
+    if allow_overwrite and zarr_path.is_dir():
+        shutil.rmtree(zarr_path)
+    elif not allow_overwrite and zarr_path.is_dir():
+        return
+    crcm_emulator_output_format(
+        path_output=zarr_path,
+        start_datetime=datetime(1951, 1, 1),
+        end_datetime=datetime(2100, 12, 31),
+        expected_variables=["tas"],
+        institution="unknown",
+        tile_size=576,
+        calendar=gcm_calendars["CNRM-ESM2-1"],
+        chunk_size=8,
+    )
+    # ToDo: fill with some dummy data.
 
 
 class CRCMEmulatorMockDataset(td.Dataset):  # type: ignore[misc]
