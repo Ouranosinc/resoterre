@@ -183,7 +183,7 @@ class CRCMEmulatorAnalysisConfig(BaseConfig):
 
     Attributes
     ----------
-    windows : list[list[str]]
+    windows : list[tuple[datetime, datetime, str]]
         Analysis windows. Each window has the form [start_date, end_date, scenario].
     range_and_mean_groups : dict[str, str]
         Variable family mapped to the range-and-mean figure it shares. Families that are
@@ -193,7 +193,7 @@ class CRCMEmulatorAnalysisConfig(BaseConfig):
         surface RCM field can be paired with a pressure-level GCM field of the same family.
     """
 
-    windows: list[list[str]] = Field(default_factory=list)
+    windows: list[tuple[datetime, datetime, str]] = Field(default_factory=list)
     range_and_mean_groups: dict[str, str] = Field(
         default_factory=lambda: {"hus": "hus", "pr": "pr", "ta": "ta", "ua": "ua_va", "va": "ua_va", "zg": "zg"}
     )
@@ -218,6 +218,9 @@ class CRCMEmulatorModelConfig(BaseConfig):
         Depth of the U-Net.
     reduction_ratio : int | bool | None
         Squeeze-and-excitation reduction ratio of the U-Net.
+    linear_embedding_sizes : list[int] | None
+        Output sizes of the dense network embedding the scalar inputs (date and greenhouse gases) before they are
+        concatenated at the U-Net bottleneck. If None, the scalar inputs are concatenated as is. Defaults to [32, 64].
     """
 
     # TODO: not used, consider removing
@@ -226,6 +229,7 @@ class CRCMEmulatorModelConfig(BaseConfig):
     initial_num_of_hidden_channels: int | None = 16
     depth: int | None = 2
     reduction_ratio: int | bool | None = None
+    linear_embedding_sizes: list[int] | None = [32, 64]
 
 
 class CRCMEmulatorLossConfig(BaseConfig):
