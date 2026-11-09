@@ -119,6 +119,41 @@ def test_unet_last_layer_input_forward():
     assert output.shape == (1, 2, 128, 64)
 
 
+def test_unet_odd_spatial_dimensions():
+    unet = neural_networks_unet.UNet(in_channels=2, out_channels=2, depth=2)
+    x = torch.rand((1, 2, 65, 32))
+    with pytest.raises(NotImplementedError):
+        unet(x)
+
+
+def test_unet_go_to_1x1_missing_x_linear():
+    unet = neural_networks_unet.UNet(
+        in_channels=2, out_channels=2, depth=2, go_to_1x1=True, h_in=64, w_in=32, linear_size=8
+    )
+    x = torch.rand((1, 2, 64, 32))
+    with pytest.raises(ValueError):
+        unet(x)
+
+
+def test_unet_missing_last_layer_input():
+    unet = neural_networks_unet.UNet(
+        in_channels=2, out_channels=2, depth=2, resolution_increase_layers=1, num_last_layer_input_channels=3
+    )
+    x = torch.rand((1, 2, 64, 32))
+    with pytest.raises(ValueError):
+        unet(x)
+
+
+def test_unet_incorrect_last_layer_input_channels():
+    unet = neural_networks_unet.UNet(
+        in_channels=2, out_channels=2, depth=2, resolution_increase_layers=1, num_last_layer_input_channels=3
+    )
+    x = torch.rand((1, 2, 64, 32))
+    x_last_layer = torch.rand(1, 2, 128, 64)  # Incorrect number of channels
+    with pytest.raises(ValueError):
+        unet(x, x_last_layer=x_last_layer)
+
+
 def test_unet_se_forward():
     unet = neural_networks_unet.UNet(in_channels=2, out_channels=2, reduction_ratio=4)
     unet_nb_of_parameters = nb_of_parameters(unet)

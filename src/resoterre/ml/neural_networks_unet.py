@@ -518,6 +518,15 @@ class UNetBase(nn.Module):  # type: ignore[misc]
         torch.Tensor
             Output tensor of shape (batch_size, out_channels, height_out, width_out).
         """
+        if (x.shape[2] % (2**self.depth) != 0) or (x.shape[3] % (2**self.depth) != 0):
+            raise NotImplementedError("Input height and width must be divisible by 2 up to the depth of the UNET.")
+        if self.to_1x1_operation is not None and x_linear is None:
+            raise ValueError("x_linear must be provided if go_to_1x1 is True.")
+        if self.num_last_layer_input_channels:
+            if x_last_layer is None:
+                raise ValueError("x_last_layer must be provided if num_last_layer_input_channels is set.")
+            elif x_last_layer.shape[1] != self.num_last_layer_input_channels:
+                raise ValueError(f"x_last_layer must have {self.num_last_layer_input_channels} channels.")
         downward_layers = [self.initial_operation(x)]
         for downward_operation in self.downward_operations:
             downward_layers.append(downward_operation(downward_layers[-1]))
@@ -640,6 +649,7 @@ class UNet(UNetBase, nn.Module):  # type: ignore[misc]
         if go_to_1x1:
             if (h_in is None) or (w_in is None) or (linear_size is None):
                 raise ValueError("h_in, w_in, and linear_size must be provided if go_to_1x1 is True.")
+            # ToDo: suggestion that MaxPooling here may discard useful information, consider some average pooling?
             self.to_1x1_operation = MaxPoolingTo1x1(h_in, w_in)
             self.out_of_1x1_operation = ConvolutionTransposeOutOf1x1(
                 hidden_channels + linear_size, hidden_channels, h_out=h_in, w_out=w_in
