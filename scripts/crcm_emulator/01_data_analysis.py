@@ -33,7 +33,6 @@ from pathlib import Path
 import pandas as pd
 
 from resoterre.config import CRCMEmulatorConfig
-from resoterre.config_utils import config_from_yaml
 from resoterre.data_analysis.gcm_vs_rcm import analyze_gcm_vs_coarsened_crcm
 from resoterre.data_analysis.nan_clusters import analyze_nan_clusters
 from resoterre.data_analysis.plots import (
@@ -47,6 +46,7 @@ from resoterre.data_analysis.summary_stats import (
     summarize_data,
 )
 from resoterre.hybrid_data_loaders.crcm_emulator_data_loader import CRCMEmulatorDataset
+from resoterre.pipelines.crcm_emulator.crcm_emulator_workflow import crcm_emulator_parse_config
 
 
 SINGLE_PERIOD_COMPONENTS = {"normalize_stats", "range_and_mean", "forcings_range_and_mean"}
@@ -83,7 +83,7 @@ def load_or_summarize(
     forcing_df : pandas.DataFrame
         Per-simulation, per-forcing summary statistics.
     """
-    years = period_years(config.data.training_periods)
+    years = period_years(list(config.data.training_periods.values()))
     stats_path = output_dir / f"normalization_stats_climate_vars_{years}.csv"
     forcing_path = output_dir / f"normalization_stats_forcings_{years}.csv"
     if not recompute and stats_path.exists() and forcing_path.exists():
@@ -92,7 +92,7 @@ def load_or_summarize(
     return summarize_data(
         dataset=dataset,
         output_dir=output_dir,
-        time_periods=config.data.training_periods,
+        time_periods=list(config.data.training_periods.values()),
         simulations=config.preprocessing.simulations,
     )
 
@@ -118,7 +118,7 @@ def run_single_period_components(
         Experiment directory. Outputs are written to its ``data_analysis`` subdirectory.
     """
     analysis_dir = output_dir / "data_analysis"
-    years = period_years(config.data.training_periods)
+    years = period_years(list(config.data.training_periods.values()))
     stats_df, forcing_df = load_or_summarize(dataset, config, analysis_dir, recompute="normalize_stats" in components)
 
     # The pooled rows repeat the scenarios, identified by "+" in the label.
@@ -166,12 +166,13 @@ def run_multiple_window_components(
     config : CRCMEmulatorConfig
         Analysis configuration, including ``analysis.windows``.
     output_dir : Path
-        Directory where outputs are written, one subdirectory per scenario.
+        Experiment directory. Outputs are written to its ``data_analysis`` subdirectory, one folder per scenario.
     """
     run_gcm_vs_crcm = bool(components & {"gcm_vs_crcm", "gcm_vs_crcm_plots"})
+    analysis_dir = output_dir / "data_analysis"
 
     for start_date, end_date, scenario in config.analysis.windows:
-        scenario_dir = output_dir / scenario
+        scenario_dir = analysis_dir / scenario
         scenario_dir.mkdir(parents=True, exist_ok=True)
         logger.info("Filtering data for %s from %s to %s", scenario, start_date, end_date)
         data_gcm, data_crcm = filter_data(
@@ -237,7 +238,7 @@ def main() -> None:
     components = set(args.components)
 
     # ===== LOAD CONFIG =====
-    config = config_from_yaml(CRCMEmulatorConfig, args.config)
+    config = crcm_emulator_parse_config(args.config)
 
     # ===== LOGGING SETUP =====
     if config.paths.output is None:

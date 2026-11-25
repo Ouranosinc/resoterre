@@ -3,7 +3,7 @@ channels:
   - conda-forge
   - nodefaults
 dependencies:
-  - python >=3.11,<3.15
+  - python >=3.12,<3.15
   - nomkl
   - cftime >=1.6.4
   - dask >=2024.11.2
@@ -49,3 +49,4 @@ dependencies:
   - pandas >=2.2.0
   - pip:
     - comet_ml >=3.51.0
+    - fastdigest >=0.12.0

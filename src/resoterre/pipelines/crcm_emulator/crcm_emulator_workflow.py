@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import xarray
 
-from resoterre.config import CRCMEmulatorConfig
+from resoterre.config import BaseMetricConfig, CRCMEmulatorConfig
 from resoterre.config_utils import config_from_yaml
 from resoterre.data_management.cftime_utils import (
     check_netcdf_calendar,
@@ -15,11 +15,13 @@ from resoterre.data_management.cftime_utils import (
     get_intersection_slices,
 )
 from resoterre.datasets.cmip6.cmip6_utils import get_gcm_calendar
+from resoterre.datasets.cmip6.cmip6_variables import configure_cmip6_variables
 from resoterre.datasets.crcm.crcm_utils import (
     crcm_north_america_grid_coordinates,
     validate_crcm_data,
     version_realization_mapping,
 )
+from resoterre.datasets.crcm.crcm_variables import configure_crcm_variables
 from resoterre.pipelines.crcm_emulator.crcm_emulator_zarr import (
     crcm_emulator_output_format,
     write_crcm_time_slice_of_data,
@@ -48,12 +50,21 @@ def crcm_emulator_parse_config(config: CRCMEmulatorConfig | Path | str) -> CRCME
     -----
     If ``logger.experiment_name`` is not explicitly set, it is populated from the
     top-level ``experiment_name`` so that the Comet ML experiment name matches the
-    experiment's own name by default.
+    experiment's own name by default. The normalization statistics of the CRCM and CMIP6 variables are rebuilt
+    from ``data.normalization_stats_scenario`` and the normalization statistics files of ``data``.
     """
     if isinstance(config, CRCMEmulatorConfig):
         parsed_config = config
     else:
         parsed_config = config_from_yaml(CRCMEmulatorConfig, config)
+    configure_crcm_variables(
+        parsed_config.data.normalization_stats_scenario, parsed_config.data.climate_vars_normalization_stats_file
+    )
+    configure_cmip6_variables(
+        parsed_config.data.normalization_stats_scenario,
+        parsed_config.data.climate_vars_normalization_stats_file,
+        parsed_config.data.forcings_normalization_stats_file,
+    )
     if parsed_config.logger is not None and parsed_config.logger.experiment_name is None:
         parsed_config = parsed_config.model_copy(
             update={
@@ -61,6 +72,42 @@ def crcm_emulator_parse_config(config: CRCMEmulatorConfig | Path | str) -> CRCME
             }
         )
     return parsed_config
+
+
+def crcm_emulator_metrics_mapping(
+    config: CRCMEmulatorConfig, custom_metrics: list[BaseMetricConfig] | None = None
+) -> dict[str, BaseMetricConfig]:
+    """
+    Generate a mapping of metric names to their corresponding configurations for the CRCM emulator.
+
+    Parameters
+    ----------
+    config : CRCMEmulatorConfig
+        CRCM emulator configuration object.
+    custom_metrics : list[BaseMetricConfig], optional
+        List of custom metric configurations to include.
+
+    Returns
+    -------
+    dict[str, BaseMetricConfig]
+        Mapping of metric names to their configurations.
+    """
+    custom_metrics = custom_metrics or []
+    d = {}
+    period_names: set[str] = set()
+    period_names.update(config.data.training_periods.keys())
+    period_names.update(config.data.validation_periods.keys())
+    period_names.update(config.data.test_periods.keys())
+    configs_list = config.training.validation_metrics + config.inference.evaluation_metrics + custom_metrics
+    for variable_name in config.data.crcm_variables:
+        for metric_config in configs_list:
+            if metric_config.variables is not None and variable_name not in metric_config.variables:
+                continue
+            d[metric_config.unique_string()] = metric_config
+            d[metric_config.unique_string(variable_name)] = metric_config
+            for period_name in period_names:
+                d[f"{metric_config.unique_string(variable_name)}_{period_name}"] = metric_config
+    return d
 
 
 class CRCMToZarrFromConfig:

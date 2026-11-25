@@ -2,11 +2,13 @@
 
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from resoterre.config.base import BaseConfig
+from resoterre.config.data import CRCMEmulatorAnalysisConfig, CRCMEmulatorDataConfig, CRCMEmulatorPreprocessingConfig
+from resoterre.config.metrics import BaseMetricConfig, RMSEConfig
 from resoterre.config.ml import OptimizerConfig
 
 
@@ -80,128 +82,6 @@ class CRCMEmulatorPathsConfig(BaseConfig):
     baselines_out_dirs: dict[str, Path] = Field(default_factory=dict)
 
 
-class CRCMEmulatorSourcePreprocessingConfig(BaseConfig):
-    """
-    Preprocessing of a single data source (GCM or CRCM) into zarr archives.
-
-    Attributes
-    ----------
-    path : Path | None
-        Path to the directory containing the preprocessed data.
-    start_datetime : datetime | None
-        Start datetime for preprocessing.
-    end_datetime : datetime | None
-        End datetime for preprocessing.
-    variables : list[str]
-        List of variables to preprocess.
-    nan_replacement : bool
-        Whether to replace NaN values during preprocessing.
-    allow_overwrite : bool
-        Whether to allow overwriting existing preprocessed data.
-    """
-
-    path: Path | None = None
-    start_datetime: datetime | None = None
-    end_datetime: datetime | None = None
-    variables: list[str] = Field(default_factory=list)
-    nan_replacement: bool = False
-    allow_overwrite: bool = False
-
-
-class CRCMEmulatorPreprocessingConfig(BaseConfig):
-    """
-    Preprocessing of the GCM and CRCM data.
-
-    Attributes
-    ----------
-    chunk_size : int
-        Size of the time chunks in preprocessed zarr files.
-    chunks_per_task : int
-        Number of preprocessing chunks to process per snakemake task.
-    simulations : list[list[str]]
-        List of GCM simulations to preprocess. Each simulation has the form
-        [gcm_name, emission_scenario, ensemble_member].
-    gcm : CRCMEmulatorSourcePreprocessingConfig
-        GCM preprocessing configuration.
-    crcm : CRCMEmulatorSourcePreprocessingConfig
-        CRCM preprocessing configuration.
-    """
-
-    chunk_size: int = 8
-    chunks_per_task: int = 1
-    simulations: list[list[str]] = Field(default_factory=list)
-    gcm: CRCMEmulatorSourcePreprocessingConfig = Field(default_factory=CRCMEmulatorSourcePreprocessingConfig)
-    crcm: CRCMEmulatorSourcePreprocessingConfig = Field(default_factory=CRCMEmulatorSourcePreprocessingConfig)
-
-
-class CRCMEmulatorDataConfig(BaseConfig):
-    """
-    Data loading for training the CRCM emulator.
-
-    Attributes
-    ----------
-    tile_size : int
-        Size of the CRCM domain (number of grid points on each side) for processing.
-    coarsen_factor : int, optional
-        Factor between the GCM resolution and CRCM resolution for the emulation task.
-    gcm_variables : list[str]
-        List of GCM variables to use for training the emulator.
-    crcm_variables : list[str]
-        List of CRCM variables to use for training the emulator.
-    training_periods : list[list[datetime]]
-        List of training periods. Each period has the form [start_datetime, end_datetime].
-    validation_periods : list[list[datetime]]
-        List of validation periods. Each period has the form [start_datetime, end_datetime].
-    test_periods : list[list[datetime]]
-        List of test periods. Each period has the form [start_datetime, end_datetime].
-    batch_size : int
-        Batch size for training the emulator.
-    num_workers : int
-        Number of workers for data loading during training.
-    prefetch_factor : int
-        Number of batches each data loading worker prepares in advance. Ignored when ``num_workers`` is 0.
-    max_open_datasets : int
-        Maximum number of open zarr datasets allowed simultaneously.
-    """
-
-    tile_size: int = 608
-    coarsen_factor: int | None = 4
-    gcm_variables: list[str] = Field(default_factory=list)
-    crcm_variables: list[str] = Field(default_factory=list)
-    training_periods: list[list[datetime]] = Field(default_factory=list)
-    validation_periods: list[list[datetime]] = Field(default_factory=list)
-    test_periods: list[list[datetime]] = Field(default_factory=list)
-    batch_size: int = 32
-    num_workers: int = 2
-    prefetch_factor: int = 4
-    max_open_datasets: int = 2
-
-
-class CRCMEmulatorAnalysisConfig(BaseConfig):
-    """
-    Data analysis of the CRCM emulator dataset.
-
-    Attributes
-    ----------
-    windows : list[tuple[datetime, datetime, str]]
-        Analysis windows. Each window has the form [start_date, end_date, scenario].
-    range_and_mean_groups : dict[str, str]
-        Variable family mapped to the range-and-mean figure it shares. Families that are
-        not listed each get their own figure.
-    surface_variables : dict[str, str]
-        Surface variable mapped onto the stem of its pressure-level counterpart, so a
-        surface RCM field can be paired with a pressure-level GCM field of the same family.
-    """
-
-    windows: list[tuple[datetime, datetime, str]] = Field(default_factory=list)
-    range_and_mean_groups: dict[str, str] = Field(
-        default_factory=lambda: {"hus": "hus", "pr": "pr", "ta": "ta", "ua": "ua_va", "va": "ua_va", "zg": "zg"}
-    )
-    surface_variables: dict[str, str] = Field(
-        default_factory=lambda: {"tas": "ta", "uas": "ua", "vas": "va", "huss": "hus", "ps": "ps"}
-    )
-
-
 class CRCMEmulatorModelConfig(BaseConfig):
     """
     U-Net model of the CRCM emulator.
@@ -236,16 +116,22 @@ class CRCMEmulatorLossConfig(BaseConfig):
     """
     Weights of the loss terms used to train the CRCM emulator.
 
+    The training loss is the weighted mean over variables and loss terms, the sum of ``weight * loss`` divided by the
+    sum of the weights. Only the ratios between weights matter (they do not need to sum to 1), a larger weight makes
+    a variable (or a term) count more, and a weight of 0 disables it.
+
     Attributes
     ----------
-    mse_weight : float | None
-        Weight of the mean squared error loss.
-    ssim_weight : float | None
-        Weight of the structural similarity index loss.
+    default : dict[str, float]
+        Weight of each loss term by name (``"mse"``, ``"mae"`` or ``"ssim"``, see ``AVAILABLE_LOSSES`` in
+        ``resoterre.pipelines.crcm_emulator.losses``) for the variables not listed in ``variables``.
+    variables : dict[str, dict[str, float]] | None
+        Weight of each loss term of specific CRCM variables, as ``{variable: {loss name: weight}}`` (e.g.
+        ``{"pr": {"mae": 2.0}}``), replacing ``default`` for these variables.
     """
 
-    mse_weight: float | None = 1.0
-    ssim_weight: float | None = 0.0
+    default: dict[str, Annotated[float, Field(ge=0)]] = Field(default_factory=lambda: {"mse": 1.0})
+    variables: dict[str, dict[str, Annotated[float, Field(ge=0)]]] | None = None
 
 
 class CRCMEmulatorTrainingConfig(BaseConfig):
@@ -258,6 +144,10 @@ class CRCMEmulatorTrainingConfig(BaseConfig):
         Number of epochs for training the emulator.
     device : str
         Device to use for training the emulator (e.g., "cpu", "cuda").
+    seed : int, optional
+        Random seed for the Python, NumPy and PyTorch random number generators, set when the trainer is created
+        (weight initialization and data shuffling). None leaves the generators unseeded. Runs on a GPU may still
+        differ slightly because of non-deterministic kernels.
     num_threads : int
         Number of threads to use during training.
     figure_every_n_steps : int
@@ -269,13 +159,27 @@ class CRCMEmulatorTrainingConfig(BaseConfig):
         Score the precomputed interpolation baseline (``paths.baselines_out_dirs.interpolation``) at the start of
         training and log it to Comet ML, as a constant line next to the validation metrics. The baseline is only
         scored, never computed: it is skipped with a warning if missing or incomplete.
+    lr_scheduler : bool
+        Decay the learning rate with cosine annealing over ``nb_of_epochs`` (stepped once per epoch), after an optional
+        linear warm-up. If False, the learning rate stays constant.
+    lr_warmup_epochs : int
+        Number of linear warm-up epochs, only used if ``lr_scheduler`` is True. Must be smaller than ``nb_of_epochs``.
+    lr_min : float
+        Minimum learning rate reached by the cosine annealing, only used if ``lr_scheduler`` is True.
+    early_stopping_patience : int, optional
+        Stop training after this many consecutive epochs without improvement of the monitored validation loss.
+        None disables early stopping.
     """
 
     nb_of_epochs: int = 10
     device: str = "cpu"
+    seed: int | None = 42
     figure_every_n_steps: int = Field(default=10, ge=0)
-    # TODO: metrics to be different per variable so a dict instead of a list
-    validation_metrics: list[str] = Field(default_factory=lambda: ["max_value_absolute_error"])
+    lr_scheduler: bool = False
+    lr_warmup_epochs: int = Field(default=0, ge=0)
+    lr_min: float = Field(default=0.0, ge=0.0)
+    early_stopping_patience: int | None = Field(default=None, ge=1)
+    validation_metrics: list[BaseMetricConfig] = Field(default_factory=lambda: [RMSEConfig()])
     log_interpolation_baseline: bool = False
     # TODO: not used, consider removing
     num_threads: int = 2
@@ -293,33 +197,15 @@ class CRCMEmulatorInferenceConfig(BaseConfig):
         List of inference periods. Each period has the form [start_datetime, end_datetime].
     device : str | None
         Device to use for inference with the trained emulator (e.g., "cpu", "cuda").
-    test_metrics : list[str]
-        Names of the extra metrics reported when evaluating on the test data, in addition to the losses
+    evaluation_metrics : list[str]
+        Names of the extra metrics reported when evaluating on the validation and test data, in addition to the losses
         (e.g., "max_value_absolute_error").
     """
 
     variables: list[str] = Field(default_factory=list)
     periods: list[list[datetime]] | None = None
     device: str | None = None
-    test_metrics: list[str] = Field(default_factory=lambda: ["max_value_absolute_error"])
-
-
-class CRCMEmulatorPlotConfig(BaseConfig):
-    """
-    Plotting settings of the CRCM emulator.
-
-    Attributes
-    ----------
-    metric_mapping : dict[str, dict[str, Any]]
-        Mapping of metrics to their plotting configurations.
-    variable_mapping : dict[str, dict[str, Any]]
-        Mapping of variables to their plotting configurations.
-    """
-
-    metric_mapping: dict[str, dict[str, Any]] = Field(
-        default_factory=lambda: {"bias_map": {"figure_type": "nd_plot", "kwargs": {"reverse_i": True}}}
-    )
-    variable_mapping: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    evaluation_metrics: list[BaseMetricConfig] = Field(default_factory=lambda: [RMSEConfig()])
 
 
 class CRCMEmulatorDebugConfig(BaseConfig):
@@ -358,6 +244,8 @@ class CRCMEmulatorConfig(BaseConfig):
         Data loading configuration for training.
     model : CRCMEmulatorModelConfig
         U-Net model configuration.
+    plot : CRCMEmulatorPlotConfig
+        Plotting configuration.
     optimizer : OptimizerConfig
         Optimizer configuration. Default learning rate is 0.01.
     loss : CRCMEmulatorLossConfig
@@ -366,6 +254,8 @@ class CRCMEmulatorConfig(BaseConfig):
         Training loop configuration.
     inference : CRCMEmulatorInferenceConfig
         Inference configuration.
+    metrics : CRCMEmulatorMetricConfig
+        Shared metric thresholds and annualization settings for all evaluation paths.
     debug : CRCMEmulatorDebugConfig
         Debugging figures configuration.
     analysis : CRCMEmulatorAnalysisConfig
@@ -374,6 +264,26 @@ class CRCMEmulatorConfig(BaseConfig):
         Configuration for the Comet ML experiment logger used during training. If None, a disabled
         (no-op) logger configuration is used.
     """
+
+    @model_validator(mode="before")  # type: ignore[untyped-decorator]
+    @classmethod
+    def _drop_definitions(cls, data: Any) -> Any:
+        """
+        Remove the "_definitions" key from the input data if it exists.
+
+        Parameters
+        ----------
+        data : Any
+            Input data to be validated.
+
+        Returns
+        -------
+        Any
+            The input data with the "_definitions" key removed if it was present.
+        """
+        if isinstance(data, dict):
+            data.pop("_definitions", None)
+        return data
 
     experiment_name: str | None = None
     executing_institution: str = "unspecified"
@@ -386,7 +296,6 @@ class CRCMEmulatorConfig(BaseConfig):
     training: CRCMEmulatorTrainingConfig = Field(default_factory=CRCMEmulatorTrainingConfig)
     # TODO: not used, consider removing
     inference: CRCMEmulatorInferenceConfig = Field(default_factory=CRCMEmulatorInferenceConfig)
-    plot: CRCMEmulatorPlotConfig = Field(default_factory=CRCMEmulatorPlotConfig)
     debug: CRCMEmulatorDebugConfig = Field(default_factory=CRCMEmulatorDebugConfig)
     analysis: CRCMEmulatorAnalysisConfig = Field(default_factory=CRCMEmulatorAnalysisConfig)
     logger: ExperimentLoggerConfig | None = None

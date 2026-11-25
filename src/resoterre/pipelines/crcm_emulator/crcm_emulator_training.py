@@ -2,28 +2,36 @@
 
 import logging
 import math
+import random
+from collections.abc import Sized
 from datetime import datetime
-from typing import Any
+from typing import Any, cast
 
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
-import torch.nn as nn
 from torch.utils import data as td
-from torchmetrics.image import MultiScaleStructuralSimilarityIndexMeasure
 from tqdm import tqdm
 
-from resoterre.config import CRCMEmulatorConfig
+from resoterre.config import BaseMetricConfig, CRCMEmulatorConfig
+from resoterre.data_management.timeseries import MultiTimeseries
+from resoterre.datasets.crcm.crcm_variables import is_unit_only_normalization
 from resoterre.hybrid_data_loaders.crcm_emulator_data_loader import CRCMEmulatorDataset
 from resoterre.logging_utils import CustomLogging
 from resoterre.ml.network_manager import NeuralNetworksManager
 from resoterre.ml.neural_networks_basic import CyclicalDateEncoding
 from resoterre.ml.neural_networks_unet import UNet
 from resoterre.ml.training_utils import NNTraining, with_split
-from resoterre.pipelines.crcm_emulator.crcm_emulator_baselines import InterpolationBaseline
-from resoterre.pipelines.crcm_emulator.crcm_emulator_workflow import crcm_emulator_parse_config
+from resoterre.pipelines.crcm_emulator.crcm_emulator_baselines import InterpolationBaseline, single_valued_results
+from resoterre.pipelines.crcm_emulator.crcm_emulator_workflow import (
+    crcm_emulator_metrics_mapping,
+    crcm_emulator_parse_config,
+)
+from resoterre.pipelines.crcm_emulator.crcm_emulator_zarr import PredictionZarrWriter
 from resoterre.pipelines.crcm_emulator.experiment_logger import config_to_experiment_parameters
+from resoterre.pipelines.crcm_emulator.losses import AVAILABLE_LOSSES, Loss
 from resoterre.pipelines.crcm_emulator.metrics import (
+    AVAILABLE_METRICS,
     build_metrics,
     consolidation,
     denormalize_crcm,
@@ -53,6 +61,11 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
         # ToDo: choose between self.config.paths.output and self.config.paths.models
         if self.config.experiment_name is None:
             raise ValueError("Experiment name must be specified in the configuration.")
+        seed = self.config.training.seed
+        if seed is not None:
+            random.seed(seed)
+            np.random.seed(seed)
+            torch.manual_seed(seed)
         super().__init__(
             experiment_name=self.config.experiment_name,
             path_models=self.config.paths.output,
@@ -60,7 +73,8 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
             validation_metrics_monitor=["validation_loss"],
             logger_config=self.config.logger,
         )
-        self.dataset = self.build_dataset(self.config.data.training_periods)
+        self.train_generator: torch.Generator | None = None
+        self.dataset = self.build_dataset(list(self.config.data.training_periods.values()))
         if len(self.dataset) > 0:
             self.train_data_loader = self.build_data_loader(self.dataset, shuffle=True)
             logger.info(
@@ -68,34 +82,37 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
                 len(self.dataset),
                 self.config.data.batch_size,
             )
-        self.validation_dataset = self.build_dataset(self.config.data.validation_periods)
-        if len(self.validation_dataset) > 0:
-            self.validation_data_loader = self.build_data_loader(self.validation_dataset, shuffle=False)
+        # one dataset and data loader per key of data.validation_periods, metrics are reported by key
+        self.validation_datasets: dict[str, CRCMEmulatorDataset] = {}
+        self.validation_data_loaders: dict[str, td.DataLoader[Any]] = {}
+        for key, period in self.config.data.validation_periods.items():
+            validation_dataset = self.build_dataset([period])
+            if len(validation_dataset) == 0:
+                logger.warning("No validation samples match validation_periods['%s'], it is skipped.", key)
+                continue
+            self.validation_datasets[key] = validation_dataset
+            self.validation_data_loaders[key] = self.build_data_loader(validation_dataset, shuffle=False)
             logger.info(
-                "Initialized validation DataLoader with %d samples, batch size %d",
-                len(self.validation_dataset),
+                "Initialized validation DataLoader '%s' with %d samples, batch size %d",
+                key,
+                len(validation_dataset),
                 self.config.data.batch_size,
             )
+        if self.validation_data_loaders:
+            # the base class only runs the validation loop when a validation data loader is set
+            self.validation_data_loader = next(iter(self.validation_data_loaders.values()))
         if self.config.data.coarsen_factor is None:
             raise ValueError("Coarsen factor must be specified in the configuration.")
+        self.check_loss_weights()
+        self.check_target_normalization()
         self.date_encoding = CyclicalDateEncoding().to(self.config.training.device)
         self.validation_figure_data: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
         # per metric: (weighted sum, total weight), kept as tensors on the device until consolidation()
         self.running_validation_metrics: dict[str, tuple[torch.Tensor, float]] = {}
-        self.validation_metric_functions = build_metrics(self.config.training.validation_metrics)
         # Interpolation baseline metrics, computed once, re-logged at each validation (see score_interpolation_baseline)
         self.interpolation_baseline_metrics: dict[str, float] = {}
         self.init_unet()
-        self.loss_functions = {
-            "MSELoss": nn.MSELoss(),
-            "SSIMLoss": MultiScaleStructuralSimilarityIndexMeasure(data_range=(-1.0, 1.0)),
-        }
-        # ToDo: this may have to be expanded for variable-specific figure mappings
-        for variable_name in config.data.crcm_variables:
-            for metric_name in config.training.validation_metrics:
-                diagnostic_key = f"{variable_name}/{metric_name}"
-                if metric_name in self.config.plot.metric_mapping:
-                    self.diagnostic_figure_mapping[diagnostic_key] = self.config.plot.metric_mapping[metric_name]
+        self.loss_functions = {name: loss_class() for name, loss_class in AVAILABLE_LOSSES.items()}
 
     def build_dataset(self, time_periods: list[list[datetime]]) -> CRCMEmulatorDataset:
         """
@@ -123,6 +140,8 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
             crcm_variables=self.config.data.crcm_variables,
             time_periods=time_periods,
             max_open_datasets=self.config.data.max_open_datasets,
+            emission_names=self.config.data.emission_names,
+            target_normalization=self.config.data.target_normalization,
         )
 
     def build_data_loader(self, dataset: CRCMEmulatorDataset, shuffle: bool) -> td.DataLoader[Any]:
@@ -142,10 +161,16 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
             The data loader.
         """
         num_workers = self.config.data.num_workers
+        generator = None
+        if shuffle and self.config.training.seed is not None:
+            # dedicated generator for the shuffling order and the worker seeds, reseeded every epoch (see train_loop)
+            self.train_generator = torch.Generator().manual_seed(self.config.training.seed)
+            generator = self.train_generator
         return td.DataLoader(
             dataset,
             batch_size=self.config.data.batch_size,
             shuffle=shuffle,
+            generator=generator,
             num_workers=num_workers,
             prefetch_factor=self.config.data.prefetch_factor if num_workers > 0 else None,
             persistent_workers=num_workers > 0,
@@ -153,26 +178,32 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
             pin_memory=True,
         )
 
-    def build_test_data_loader(self) -> tuple[CRCMEmulatorDataset, td.DataLoader[Any]]:
+    def build_test_data_loaders(self) -> dict[str, td.DataLoader[Any]]:
         """
-        Build the test dataset and its data loader from ``data.test_periods``.
+        Build one test data loader per key of ``data.test_periods``.
 
         Returns
         -------
-        tuple[CRCMEmulatorDataset, td.DataLoader]
-            The test dataset and its data loader.
+        dict[str, td.DataLoader]
+            The test data loaders by key (the dataset is ``loader.dataset``). Keys without samples are skipped.
 
         Raises
         ------
         ValueError
-            If no test period is configured, or if no sample matches the test periods.
+            If no test period is configured, or if no sample matches any of the test periods.
         """
         if not self.config.data.test_periods:
             raise ValueError("Set data.test_periods in the configuration.")
-        test_dataset = self.build_dataset(self.config.data.test_periods)
-        if len(test_dataset) == 0:
+        data_loaders = {}
+        for key, period in self.config.data.test_periods.items():
+            test_dataset = self.build_dataset([period])
+            if len(test_dataset) == 0:
+                logger.warning("No test samples match test_periods['%s'], it is skipped.", key)
+                continue
+            data_loaders[key] = self.build_data_loader(test_dataset, shuffle=False)
+        if not data_loaders:
             raise ValueError("No test samples match test_periods and the selected variables.")
-        return test_dataset, self.build_data_loader(test_dataset, shuffle=False)
+        return data_loaders
 
     def init_unet(self) -> None:
         """
@@ -200,19 +231,84 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
             go_to_1x1=True,
             h_in=self.config.data.tile_size // self.config.data.coarsen_factor,
             w_in=self.config.data.tile_size // self.config.data.coarsen_factor,
-            linear_size=7,
+            linear_size=self.dataset.num_linear_inputs,
             reduction_ratio=self.config.model.reduction_ratio,
             linear_embedding_sizes=self.config.model.linear_embedding_sizes,
         )
         self.optimizers["UNet"] = NeuralNetworksManager.optimizer_setup(
             self.models["UNet"].parameters(), self.config.optimizer
         )
+        training_config = self.config.training
+        if training_config.lr_scheduler:
+            self.setup_lr_schedulers(
+                total_epochs=training_config.nb_of_epochs,
+                warmup_epochs=training_config.lr_warmup_epochs,
+                eta_min=training_config.lr_min,
+            )
+        self.patience = training_config.early_stopping_patience
+
+    def check_loss_weights(self) -> None:
+        """
+        Check the variables, names and weights of the loss terms.
+
+        Raises
+        ------
+        ValueError
+            If a variable or loss name is unknown, or no loss term has a positive weight.
+        """
+        variable_weights = self.config.loss.variables or {}
+        unknown_variables = set(variable_weights) - set(self.config.data.crcm_variables)
+        if unknown_variables:
+            raise ValueError(f"loss.variables has variables not in data.crcm_variables: {sorted(unknown_variables)}")
+        for location, weights in [("loss.default", self.config.loss.default)] + [
+            (f"loss.variables['{name}']", weights) for name, weights in variable_weights.items()
+        ]:
+            unknown = set(weights) - set(AVAILABLE_LOSSES)
+            if unknown:
+                raise ValueError(
+                    f"Unknown losses {sorted(unknown)} in {location}, available: {sorted(AVAILABLE_LOSSES)}."
+                )
+        if not any(weight > 0 for weights in self.resolved_loss_weights().values() for weight in weights.values()):
+            raise ValueError("At least one loss term must have a positive weight in loss.default or loss.variables.")
+
+    def check_target_normalization(self) -> None:
+        """
+        Check that the target normalization is compatible with the loss.
+
+        Raises
+        ------
+        ValueError
+            If the SSIM loss is used for a variable with a unit-only target normalization (``"celsius"`` or
+            ``"mm_per_day"``), since SSIM assumes targets in [-1, 1].
+        """
+        for variable_name, weights in self.resolved_loss_weights().items():
+            mode = self.config.data.target_normalization.get(variable_name)
+            if weights.get("ssim", 0.0) > 0 and mode is not None and is_unit_only_normalization(mode):
+                raise ValueError(
+                    f"The ssim loss of '{variable_name}' requires targets in [-1, 1], not a '{mode}' target "
+                    "normalization."
+                )
+
+    def resolved_loss_weights(self) -> dict[str, dict[str, float]]:
+        """
+        Get the loss weights of each CRCM variable.
+
+        Returns
+        -------
+        dict[str, dict[str, float]]
+            ``loss.variables`` for the variables listed in it, ``loss.default`` for the others.
+        """
+        variable_weights = self.config.loss.variables or {}
+        return {name: variable_weights.get(name, self.config.loss.default) for name in self.config.data.crcm_variables}
 
     def training_loss_computation(
         self, target_data: torch.Tensor, output: torch.Tensor
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
         """
         Compute training metrics for the CRCM emulator.
+
+        The loss is the weighted mean over variables and loss terms, the sum of ``weight * loss`` divided by the sum of
+        the weights.
 
         Parameters
         ----------
@@ -224,23 +320,28 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
         Returns
         -------
         (torch.Tensor, dict[str, torch.Tensor])
-            A tuple containing the computed loss and a dictionary of detached scalar metric tensors, including the
-            total ``loss``, left on the device to avoid a GPU synchronization per metric (see ``metrics_to_floats``).
+            A tuple containing the computed loss and a dictionary of detached scalar metric tensors, left on the
+            device to avoid a GPU synchronization per metric (see ``metrics_to_floats``). It contains the total
+            ``loss``, the contribution ``<name>_loss`` of each loss term to it, and the ``<variable>/<name>_loss``
+            of each variable and term in use.
         """
-        loss_terms = {}
-        metrics = {}
-        weights = []
-        if self.config.loss.mse_weight is not None and self.config.loss.mse_weight > 0:
-            loss_terms["mse_loss"] = self.loss_functions["MSELoss"](output, target_data)
-            weights.append(self.config.loss.mse_weight)
-            metrics["mse_loss"] = loss_terms["mse_loss"].detach()
-        if self.config.loss.ssim_weight is not None and self.config.loss.ssim_weight > 0:
-            loss_terms["ssim_loss"] = 1 - self.loss_functions["SSIMLoss"](output, target_data)
-            weights.append(self.config.loss.ssim_weight)
-            metrics["ssim_loss"] = loss_terms["ssim_loss"].detach()
-        if not loss_terms:
-            raise ValueError("At least one loss term must be specified in the configuration.")
-        loss = sum(loss_terms[term] * weight for term, weight in zip(loss_terms.keys(), weights, strict=True))
+        variables = self.config.data.crcm_variables
+        resolved = self.resolved_loss_weights()
+        total_weight = sum(weight for weights in resolved.values() for weight in weights.values())
+        metrics: dict[str, torch.Tensor] = {}
+        terms = []
+        for name in AVAILABLE_LOSSES:
+            weights = torch.tensor([resolved[variable].get(name, 0.0) for variable in variables], device=output.device)
+            if not (weights > 0).any():
+                continue
+            per_variable = cast(Loss, self.loss_functions[name]).per_variable(output, target_data)
+            for variable, value, weight in zip(variables, per_variable.detach(), weights, strict=True):
+                if weight > 0:
+                    metrics[f"{variable}/{name}_loss"] = value
+            term = (per_variable * weights).sum() / total_weight
+            metrics[f"{name}_loss"] = term.detach()
+            terms.append(term)
+        loss = torch.stack(terms).sum()
         metrics["loss"] = loss.detach()
         return loss, metrics
 
@@ -263,9 +364,9 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
         date_encoding = self.date_encoding(
             item["month"].to(self.config.training.device), item["day"].to(self.config.training.device)
         )
-        gases = torch.vstack([item["CO2"], item["CH4"], item["N2O"], item["CFC12"], item["CFC11_eq"]]).T
+        gases = torch.vstack([item[name] for name in self.config.data.emission_names]).T
         linear_data = torch.cat([date_encoding, gases.to(self.config.training.device)], dim=1)
-        output = self.models["UNet"](input_data, x_linear=linear_data)
+        output = self.models["UNet"](input_data, x_linear=linear_data.float())
         return input_data, target_data, output
 
     def training_step(self, item: dict[str, torch.Tensor], epoch: int) -> None:
@@ -291,7 +392,10 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
         self.metrics.add_concurrent_values(None, metrics_to_floats(metrics))
 
     def evaluation_step(
-        self, item: dict[str, torch.Tensor], metric_functions: dict[str, Any]
+        self,
+        item: dict[str, torch.Tensor],
+        metric_configs: list[BaseMetricConfig] | None = None,
+        custom_metrics: list[dict[str, Any]] | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """
         Compute the losses and the given metrics on a batch and fold them into the running statistics.
@@ -303,28 +407,44 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
         ----------
         item : dict[str, torch.Tensor]
             A batch of data.
-        metric_functions : dict[str, Any]
-            Extra metrics to compute, by name, as callables of the target and the output that return one value per
-            variable (see ``build_metrics``).
+        metric_configs : list[BaseMetricConfig], optional
+            List of metric configuration objects to compute for this batch.
+        custom_metrics : list[dict[str, Any]], optional
+            List of custom metric functions to compute for this batch.
 
         Returns
         -------
         tuple[torch.Tensor, torch.Tensor, torch.Tensor]
             The input, target and output tensors of the batch.
         """
+        metric_configs = metric_configs or []
+        custom_metrics = custom_metrics or []
+        # Ensure that metric config mapping includes non-config metrics
+        self.metric_config_mapping = crcm_emulator_metrics_mapping(
+            self.config, metric_configs + [x["config"] for x in custom_metrics]
+        )
         input_data, target_data, output = self.forward_batch(item)
         _, metrics = self.training_loss_computation(target_data, output)
-        if metric_functions:
+        if metric_configs or custom_metrics:
+            metric_functions = build_metrics(metric_configs)
             variable_names = self.config.data.crcm_variables
-            target_physical = denormalize_crcm(target_data, variable_names)
-            output_physical = denormalize_crcm(output, variable_names)
-            for name, metric_function in metric_functions.items():
-                # ToDo: there will most likely be variable specific metrics. Suggestion: have a
-                #       metric_function.per_variable boolean flag and handle accordingly in the update.
-                metrics.update(
-                    per_variable_metrics(name, metric_function(target_physical, output_physical), variable_names)
-                )
-        self.running_consolidation(metrics, batch_size=input_data.shape[0])
+            target_physical = denormalize_crcm(target_data, variable_names, self.config.data.target_normalization)
+            output_physical = denormalize_crcm(output, variable_names, self.config.data.target_normalization)
+            for config in metric_configs:
+                batch_metric_values = metric_functions[config.to_key()](target_physical, output_physical)
+                if metric_functions[config.to_key()].allow_per_batch_evaluation:
+                    metrics.update(per_variable_metrics(config, batch_metric_values, variable_names))
+                else:
+                    metrics[config.unique_string()] = batch_metric_values
+            for custom_metric in custom_metrics:
+                custom_config = custom_metric["config"]
+                custom_fn = custom_metric["function"]
+                batch_metric_values = custom_fn(target_physical, output_physical)
+                if custom_fn.allow_per_batch_evaluation:
+                    metrics.update(per_variable_metrics(custom_config, batch_metric_values, variable_names))
+                else:
+                    metrics[custom_config.unique_string()] = batch_metric_values
+        self.running_consolidation(metrics, self.metric_config_mapping, batch_size=input_data.shape[0])
         return input_data, target_data, output
 
     def validation_step(self, item: dict[str, torch.Tensor]) -> None:
@@ -337,7 +457,7 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
             A batch of validation data.
         """
         first_batch = not self.running_validation_metrics
-        input_data, target_data, output = self.evaluation_step(item, self.validation_metric_functions)
+        input_data, target_data, output = self.evaluation_step(item, self.config.training.validation_metrics)
         if self.experiment_logger.experiment is not None and first_batch:
             # first item of the first validation batch, the same sample every epoch
             self.validation_figure_data = (
@@ -347,7 +467,11 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
             )
 
     def evaluate(
-        self, data_loader: td.DataLoader[Any], metric_functions: dict[str, Any], desc: str = "Evaluation"
+        self,
+        data_loader: td.DataLoader[Any],
+        desc: str = "Evaluation",
+        prediction_writer: PredictionZarrWriter | None = None,
+        evaluation_metrics: list[BaseMetricConfig] | None = None,
     ) -> dict[str, float]:
         """
         Evaluate the model on a dataset, e.g. the test data.
@@ -356,26 +480,79 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
         ----------
         data_loader : td.DataLoader
             Data loader of the dataset to evaluate on.
-        metric_functions : dict[str, Any]
-            Extra metrics to compute, by name, in addition to the losses (see ``build_metrics``).
         desc : str
             Description of the progress bar.
+        prediction_writer : PredictionZarrWriter | None
+            If given, the predictions (in physical units) are saved with it.
+        evaluation_metrics : list[BaseMetricConfig] | None
+            List of evaluation metrics to use. If None, the default metrics from the configuration are used.
 
         Returns
         -------
         dict[str, float]
             One consolidated value per metric over the whole dataset.
         """
+        if evaluation_metrics is None:
+            evaluation_metrics = self.config.inference.evaluation_metrics
         self.set_eval_mode()
         self.running_validation_metrics = {}
         with torch.no_grad():
             for item in tqdm(data_loader, desc=desc):
-                self.evaluation_step(item, metric_functions)
-        results = consolidation(self.running_validation_metrics)
+                _, _, output = self.evaluation_step(item, evaluation_metrics)
+                if prediction_writer is not None:
+                    prediction_writer.write(
+                        list(item["simulation"]),
+                        list(
+                            zip(
+                                item["year"].tolist(),
+                                item["month"].tolist(),
+                                item["day"].tolist(),
+                                strict=True,
+                            )
+                        ),
+                        denormalize_crcm(output, self.config.data.crcm_variables, self.config.data.target_normalization)
+                        .cpu()
+                        .numpy(),
+                    )
+        results = consolidation(self.running_validation_metrics, self.metric_config_mapping)
         self.running_validation_metrics = {}
         return results
 
-    def running_consolidation(self, metrics: dict[str, torch.Tensor], batch_size: int) -> None:
+    def evaluate_by_key(
+        self,
+        data_loaders: dict[str, td.DataLoader[Any]],
+        desc: str = "Evaluation",
+        prediction_writer: PredictionZarrWriter | None = None,
+    ) -> dict[str, float]:
+        """
+        Evaluate the model on each dataset, e.g. the test periods, and report the metrics by key.
+
+        Parameters
+        ----------
+        data_loaders : dict[str, td.DataLoader]
+            Data loaders by key.
+        desc : str
+            Description of the progress bar.
+        prediction_writer : PredictionZarrWriter | None
+            If given, the predictions (in physical units) are saved with it.
+
+        Returns
+        -------
+        dict[str, float]
+            One consolidated value per metric and key, named ``<metric>_<key>`` (e.g. ``tas/rmse_historical``).
+        """
+        results: dict[str, float] = {}
+        for key, data_loader in data_loaders.items():
+            key_results = self.evaluate(data_loader, desc=f"{desc} {key}", prediction_writer=prediction_writer)
+            results.update({f"{name}_{key}": value for name, value in key_results.items()})
+        return results
+
+    def running_consolidation(
+        self,
+        metrics: dict[str, torch.Tensor],
+        configs: dict[str, BaseMetricConfig],
+        batch_size: int,
+    ) -> None:
         """
         Fold the metrics of one validation batch into the running statistics.
 
@@ -383,6 +560,8 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
         ----------
         metrics : dict[str, torch.Tensor]
             Scalar metric tensors of the batch, possibly on the GPU.
+        configs : dict[str, BaseMetricConfig]
+            Metric configurations by unique string.
         batch_size : int
             Number of samples in the batch.
 
@@ -390,11 +569,16 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
         -----
         Called after every validation step, while the batch is still in memory.
         """
-        running_consolidation(self.running_validation_metrics, metrics, batch_size)
+        running_consolidation(self.running_validation_metrics, metrics, configs, batch_size)
 
-    def consolidation(self) -> None:
+    def consolidation(self, key: str = "") -> None:
         """
         Consolidate the running statistics into one value per metric in ``self.validation_metrics``.
+
+        Parameters
+        ----------
+        key : str
+            Key of the validation period, appended to the metric names (``<metric>_<key>``) when given.
 
         Notes
         -----
@@ -402,25 +586,71 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
         """
         if not self.running_validation_metrics:
             return
-        consolidated = consolidation(self.running_validation_metrics)
+        consolidated = consolidation(self.running_validation_metrics, self.metric_config_mapping)
+        metric_keys_to_remove = []
+        metrics_to_add = {}
+        for metric_key, value in consolidated.items():
+            if metric_key not in self.metric_config_mapping:
+                continue
+            metric_config = self.metric_config_mapping[metric_key]
+            if metric_config.name not in AVAILABLE_METRICS:
+                continue
+            metric_fn = build_metrics([metric_config])[metric_config.to_key()]
+            if not metric_fn.allow_per_batch_evaluation:
+                # values still contain all variables.
+                per_variable_metrics_dict = per_variable_metrics(metric_config, value, self.config.data.crcm_variables)
+                # ToDo: this is a repetition of the logic in consolidation, consider refactoring to avoid duplication.
+                for var_key, var_value in per_variable_metrics_dict.items():
+                    if isinstance(var_value, torch.Tensor):
+                        per_variable_metrics_dict[var_key] = var_value.cpu()
+                    if math.prod(per_variable_metrics_dict[var_key].shape) == 1:
+                        per_variable_metrics_dict[var_key] = per_variable_metrics_dict[var_key].item()
+                metrics_to_add.update(per_variable_metrics_dict)
+                metric_keys_to_remove.append(metric_key)
+        consolidated.update(metrics_to_add)
+        for metric_key in metric_keys_to_remove:
+            consolidated.pop(metric_key)
         self.running_validation_metrics = {}
-        single_values_metrics = {key: value for key, value in consolidated.items() if isinstance(value, (float, int))}
+        suffix = f"_{key}" if key else ""
+        single_values_metrics = {
+            f"{name}{suffix}": value for name, value in consolidated.items() if isinstance(value, (float, int))
+        }
         self.validation_metrics.add_concurrent_values(None, single_values_metrics)
         self.validation_diagnostics.update(
-            {key: value for key, value in consolidated.items() if not isinstance(value, (float, int))}
+            {f"{name}{suffix}": value for name, value in consolidated.items() if not isinstance(value, (float, int))}
         )
 
     def validation_loop(self, epoch: int) -> None:
         """
-        Perform the validation loop over the entire validation dataset.
+        Perform the validation loop over each validation dataset, by key of ``data.validation_periods``.
 
         Parameters
         ----------
         epoch : int
             The current epoch number.
+
+        Notes
+        -----
+        Metrics are consolidated by key, e.g. ``validation_loss_historical``. ``validation_loss``, the sample-weighted
+        mean of the losses over the keys, is the monitored metric.
         """
-        self.running_validation_metrics = {}
-        super().validation_loop(epoch)
+        self.set_eval_mode()
+        self.validation_metrics = MultiTimeseries()
+        if not self.validation_data_loaders:
+            raise ValueError("Validation data loaders are not set.")
+        first_data_loader = self.validation_data_loader
+        for key, data_loader in self.validation_data_loaders.items():
+            self.running_validation_metrics = {}
+            # _log_validation_step reports on the current data loader
+            self.validation_data_loader = data_loader
+            for i, item in enumerate(tqdm(data_loader, desc=f"Validation {key} epoch {epoch}", leave=False)):
+                self.validation_step(item)
+                self._log_validation_step(i=i + 1, identifier=f"end_of_validation_step_epoch_{epoch}", inline=False)
+            self.consolidation(key)
+        self.validation_data_loader = first_data_loader
+        self.validation_consolidate()
+        self.update_validation_metrics(epoch=epoch)
+        self.log_validation_metrics_to_experiment(epoch=epoch)
 
     def _log_validation_step(self, i: int, identifier: str, inline: bool = True) -> None:
         """
@@ -457,8 +687,11 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
         This function should update self.metrics with consolidated validation metrics
         e.g. self.metrics.add_concurrent_values(self.metrics.last_time(), dict_of_aggregates)
         """
-        self.consolidation()
-        validation_loss = np.mean(self.validation_metrics["loss"].values).item()
+        keys = list(self.validation_data_loaders)
+        weights = [len(cast(Sized, self.validation_data_loaders[key].dataset)) for key in keys]
+        losses = [self.validation_metrics[f"loss_{key}"].values[-1] for key in keys]
+        validation_loss = float(np.average(losses, weights=weights))
+        self.validation_metrics.add_concurrent_values(None, {"loss": validation_loss})
         self.metrics.add_concurrent_values(self.metrics.last_time(), {"validation_loss": validation_loss})
         self.output_validation_figures()
 
@@ -503,6 +736,26 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
         results["config"] = self.config_dict()
         return results
 
+    def train_loop(self, epoch: int) -> None:
+        """
+        Perform a full training loop for one epoch.
+
+        Parameters
+        ----------
+        epoch : int
+            The current epoch number.
+
+        Notes
+        -----
+        With ``training.seed``, the data loader generator is reseeded from the seed and the epoch, so the shuffling
+        order of an epoch does not depend on the other consumers of the global random number generators, and a
+        resumed run shuffles like an uninterrupted one.
+        """
+        seed = self.config.training.seed
+        if seed is not None and self.train_generator is not None:
+            self.train_generator.manual_seed(seed + epoch)
+        super().train_loop(epoch)
+
     def training_loop(self, test: bool = False) -> None:
         """
         Execute the main training loop for the model.
@@ -515,11 +768,14 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
         Notes
         -----
         Trains until ``training.nb_of_epochs`` epochs are completed in total, so a trainer whose state was
-        restored with ``load_state`` only trains the remaining epochs.
+        restored with ``load_state`` only trains the remaining epochs, or until early stopping is triggered
+        (``training.early_stopping_patience``).
         """
         self.score_interpolation_baseline()
         for _ in range(self.epoch_counter, self.config.training.nb_of_epochs):
             self(epoch=self.epoch_counter + 1, device=self.config.training.device)
+            if self.early_stopping_triggered:
+                break
         if test:
             self.test()
         self.close()
@@ -529,16 +785,18 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
         Evaluate the model once on the test data, and log the metrics to Comet ML.
 
         The best checkpoint in ``paths.output`` is evaluated, or the current model if there is none. The metrics are
-        ``inference.test_metrics`` (in addition to the losses), logged as e.g. ``tas/test_rmse`` at the current
-        step, along with ``test_checkpoint_epoch``, the epoch of the evaluated model.
+        ``inference.evaluation_metrics`` (in addition to the losses), logged by key of ``data.test_periods`` as e.g.
+        ``tas/test_rmse_historical`` at the current step, along with ``test_checkpoint_epoch``, the epoch of the
+        evaluated model.
 
         Returns
         -------
         dict[str, float]
-            One consolidated value per metric over the test data, empty if there are no test data.
+            One consolidated value per metric and key (``<metric>_<key>``) over the test data, empty if there are no
+            test data.
         """
         try:
-            _, test_data_loader = self.build_test_data_loader()
+            test_data_loaders = self.build_test_data_loaders()
         except ValueError as error:
             logger.warning("Model not tested: %s", error)
             return {}
@@ -550,7 +808,7 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
             self.to_device(self.config.inference.device or self.config.training.device)
         except FileNotFoundError:
             logger.warning("No best checkpoint found, testing the current model.")
-        results = self.evaluate(test_data_loader, build_metrics(self.config.inference.test_metrics), desc="Test")
+        results = self.evaluate_by_key(test_data_loaders, desc="Test")
         self.experiment_logger.log_metrics(
             {**with_split(results, "test"), "test_checkpoint_epoch": self.epoch_counter}, step=step, epoch=epoch
         )
@@ -559,16 +817,16 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
 
     def score_interpolation_baseline(self) -> None:
         """
-        Get the scores of the interpolation baseline on the validation and test data, and log them to Comet ML.
+        Get the scores of the interpolation baseline on the validation data, and log them to Comet ML.
 
         Only done when ``training.log_interpolation_baseline`` is set and Comet ML logging is active. The scores are
-        ``training.validation_metrics`` on the validation periods and ``inference.test_metrics`` on the test periods,
-        logged as ``<variable>/interpolation_baseline_<split>_<metric>``, next to the model's metrics (e.g.
-        ``tas/interpolation_baseline_validation_rmse`` next to ``tas/validation_rmse``). They are read from the JSON
-        files saved in ``paths.baselines_out_dirs.interpolation`` (e.g. by ``02_score_baselines.py``); if missing or
-        incomplete, the precomputed baseline is scored and the JSON file is saved for the next training. A split that
-        cannot be scored (no baseline zarr, missing days, no period) is skipped with a warning; the baseline is never
-        computed here.
+        ``training.validation_metrics`` on the validation periods, logged as
+        ``<variable>/interpolation_baseline_validation_<metric>_<key>``, next to the model's metrics (e.g.
+        ``tas/interpolation_baseline_validation_rmse_historical`` next to ``tas/validation_rmse_historical``). They are
+        read from the JSON file saved in ``paths.baselines_out_dirs.interpolation`` (e.g. by ``02_score_baselines.py``);
+        if missing or incomplete, the precomputed baseline is scored and the JSON file is saved for the next training.
+        If the baseline cannot be scored (no baseline zarr, missing days, no period), it is skipped with a warning; the
+        baseline is never computed here.
         """
         self.interpolation_baseline_metrics = {}
         if not self.config.training.log_interpolation_baseline:
@@ -580,21 +838,18 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
             logger.warning("Interpolation baseline not scored: no paths.baselines_out_dirs.interpolation in config")
             return
         baseline = InterpolationBaseline(self.config)
-        for split, metric_names in (
-            ("validation", self.config.training.validation_metrics),
-            ("test", self.config.inference.test_metrics),
-        ):
-            results = baseline.load_results(metric_names, split)
-            if results is not None:
-                logger.info("Interpolation baseline %s scores read from %s", split, baseline.results_json_path(split))
-            else:
-                results = self._score_interpolation_baseline_split(baseline, metric_names, split)
-            if results:
-                self.interpolation_baseline_metrics.update(with_split(results, f"interpolation_baseline_{split}"))
+        split, metric_configs = "validation", self.config.training.validation_metrics
+        results = baseline.load_results(metric_configs, split)
+        if results is not None:
+            logger.info("Interpolation baseline %s scores read from %s", split, baseline.results_json_path(split))
+        else:
+            results = self._score_interpolation_baseline_split(baseline, metric_configs, split)
+        if results:
+            self.interpolation_baseline_metrics.update(with_split(results, f"interpolation_baseline_{split}"))
         self.log_interpolation_baseline_metrics(epoch=self.epoch_counter)
 
     def _score_interpolation_baseline_split(
-        self, baseline: InterpolationBaseline, metric_names: list[str], split: str
+        self, baseline: InterpolationBaseline, metric_configs: list[BaseMetricConfig], split: str
     ) -> dict[str, float]:
         """
         Score the precomputed interpolation baseline on a data split, and save the scores for the next training.
@@ -603,15 +858,15 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
         ----------
         baseline : InterpolationBaseline
             The interpolation baseline.
-        metric_names : list[str]
-            Names of the metrics.
+        metric_configs : list[BaseMetricConfig]
+            List of metric configurations to use for scoring.
         split : str
             Either "test" or "validation".
 
         Returns
         -------
         dict[str, float]
-            The scores by name (``<variable>/<metric>``), empty if the baseline cannot be scored.
+            The scores by name (``<variable>/<metric>_<key>``), empty if the baseline cannot be scored.
         """
         missing = [
             str(path)
@@ -623,7 +878,7 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
             return {}
         logger.warning("No saved interpolation baseline %s scores, scoring the baseline", split)
         try:
-            results = baseline.evaluate(metric_names, split=split)
+            results = baseline.evaluate(metric_configs, split=split)
         except (KeyError, RuntimeError, ValueError) as error:
             logger.warning("Interpolation baseline not scored on the %s data: %s", split, error)
             return {}
@@ -631,7 +886,7 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
             baseline.save_results(results, split)
         except OSError as error:
             logger.warning("Interpolation baseline %s scores not saved: %s", split, error)
-        return results
+        return single_valued_results(results)
 
     def log_interpolation_baseline_metrics(self, epoch: int) -> None:
         """
