@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import subprocess  # noqa: S404
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Literal, overload
@@ -329,3 +330,63 @@ def parse_bool(value: str) -> bool:
     if normalized_value in {"false", "0", "no"}:
         return False
     raise argparse.ArgumentTypeError(f"Expected a boolean value, got: {value}")
+
+
+def run_snakemake(
+    snakemake_file: Path,
+    output_dir: Path,
+    num_cores: int = 1,
+    extra_args: list[str] | None = None,
+    timeout: int | float = 600,
+) -> subprocess.CompletedProcess[str]:
+    """
+    Execute snakemake with subprocess.
+
+    Parameters
+    ----------
+    snakemake_file : Path
+        Path to the Snakemake file.
+    output_dir : Path | None
+        Output directory; defaults to workflow_dir.
+    num_cores : int
+        Number of cores to use for snakemake.
+    extra_args : list[str] | None
+        Additional snakemake arguments.
+    timeout : int | float
+        Timeout in seconds.
+
+    Returns
+    -------
+    subprocess.CompletedProcess
+        Result of subprocess.run().
+
+    Raises
+    ------
+    FileNotFoundError
+        If snakemake is not found in PATH.
+    subprocess.TimeoutExpired
+        If workflow exceeds timeout.
+    """
+    if not snakemake_file.is_file():
+        raise FileNotFoundError(f"Snakemake file not found: {snakemake_file}")
+
+    cmd = [
+        "snakemake",
+        "--snakefile",
+        str(snakemake_file),
+        "--cores",
+        str(num_cores),
+        "--directory",
+        str(output_dir),
+    ]
+
+    if extra_args:
+        cmd.extend(extra_args)
+
+    return subprocess.run(  # noqa: S404, S603
+        cmd,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        shell=False,
+    )

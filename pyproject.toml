@@ -325,6 +325,10 @@ filterwarnings = ["ignore::UserWarning"]
 testpaths = [
   "tests"
 ]
+markers = [
+  "long: marks tests as long-running (deselect with '-m \"not long\"')",
+  "snakemake: marks tests that execute snakemake workflows"
+]
 
 [tool.ruff]
 src = ["resoterre"]

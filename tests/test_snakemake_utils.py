@@ -3,6 +3,9 @@ import datetime
 import json
 import tempfile
 from pathlib import Path
+from subprocess import TimeoutExpired  # noqa: S404
+
+import pytest
 
 from resoterre import snakemake_utils
 
@@ -132,3 +135,60 @@ def test_parse_bool():
         snakemake_utils.parse_bool("invalid")
     except argparse.ArgumentTypeError as e:
         assert str(e) == "Expected a boolean value, got: invalid"
+
+
+def test_run_snakemake_missing_snakemake_file():
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        snakemake_file = Path(tmp_dir, "Snakefile")
+        with pytest.raises(FileNotFoundError):
+            _ = snakemake_utils.run_snakemake(
+                snakemake_file=snakemake_file,
+                output_dir=Path(tmp_dir),
+                num_cores=1,
+            )
+
+
+def test_run_snakemake():
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        snakemake_file = Path(tmp_dir, "Snakefile")
+        snakemake_file.write_text("""
+rule all:
+    input:
+        "output.txt"
+
+rule test:
+    output:
+        "output.txt"
+    shell:
+        "echo test > {output}"
+""")
+        result = snakemake_utils.run_snakemake(
+            snakemake_file=snakemake_file,
+            output_dir=Path(tmp_dir),
+            num_cores=1,
+        )
+        assert result.returncode == 0
+        assert Path(tmp_dir, "output.txt").is_file()
+
+
+def test_run_snakemake_timeout():
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        snakemake_file = Path(tmp_dir, "Snakefile")
+        snakemake_file.write_text("""
+rule all:
+    input:
+        "output.txt"
+
+rule test:
+    output:
+        "output.txt"
+    shell:
+        "python -c 'import time; time.sleep(0.11)' && echo test > {output}"
+""")
+        with pytest.raises(TimeoutExpired):
+            _ = snakemake_utils.run_snakemake(
+                snakemake_file=snakemake_file,
+                output_dir=Path(tmp_dir),
+                num_cores=1,
+                timeout=0.1,
+            )
