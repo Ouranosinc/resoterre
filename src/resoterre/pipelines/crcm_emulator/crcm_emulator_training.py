@@ -390,6 +390,53 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
         self.optimizers["UNet"].step()
         self.metrics.add_concurrent_values(None, metrics_to_floats(metrics))
 
+    def process_batch_metric(
+        self,
+        metrics: dict[str, Any],
+        metric_config: BaseMetricConfig,
+        metric_fn: Any,
+        metric_kwargs: dict[str, torch.Tensor],
+        variable_names: list[str] | None = None,
+    ) -> bool:
+        """
+        Process a metric for a batch.
+
+        Parameters
+        ----------
+        metrics : dict[str, Any]
+            Dictionary to store the computed metrics. Modified in-place by this function.
+        metric_config : BaseMetricConfig
+            Configuration object for the metric.
+        metric_fn : Any
+            Function to compute the metric.
+        metric_kwargs : dict[str, torch.Tensor]
+            Keyword arguments to pass to the metric function.
+        variable_names : list[str], optional
+            List of variable names corresponding to the metric values.
+
+        Returns
+        -------
+        bool
+            True if the metric was processed, False if it was skipped due to shared running state.
+        """
+        variable_names = variable_names or []
+        allow_per_batch_evaluation = getattr(metric_fn, "allow_per_batch_evaluation", True)
+        shared_name = getattr(metric_fn, "shared_running_state_name", None)
+        if shared_name is not None and shared_name in metrics:
+            # already computed for this shared running state, skip processing
+            return False
+        batch_metric_values = metric_fn(**metric_kwargs)
+        if allow_per_batch_evaluation:
+            metrics.update(per_variable_metrics(metric_config, batch_metric_values, variable_names))
+        elif shared_name is not None:
+            self.metric_config_mapping[shared_name] = metric_config
+            metrics[shared_name] = batch_metric_values
+            # Consider creating a ConsolidationPlaceholder(shared_name) class to make this more explicit.
+            metrics[metric_config.unique_string()] = shared_name  # Placeholder for consolidation
+        else:
+            metrics[metric_config.unique_string()] = batch_metric_values
+        return True
+
     def evaluation_step(
         self,
         item: dict[str, torch.Tensor],
@@ -430,19 +477,21 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
             target_physical = denormalize_crcm(target_data, variable_names, self.config.data.target_normalization)
             output_physical = denormalize_crcm(output, variable_names, self.config.data.target_normalization)
             for config in metric_configs:
-                batch_metric_values = metric_functions[config.to_key()](target_physical, output_physical)
-                if metric_functions[config.to_key()].allow_per_batch_evaluation:
-                    metrics.update(per_variable_metrics(config, batch_metric_values, variable_names))
-                else:
-                    metrics[config.unique_string()] = batch_metric_values
+                _ = self.process_batch_metric(
+                    metrics,
+                    config,
+                    metric_functions[config.to_key()],
+                    {"target_data": target_physical, "output": output_physical},
+                    variable_names=variable_names,
+                )
             for custom_metric in custom_metrics:
-                custom_config = custom_metric["config"]
-                custom_fn = custom_metric["function"]
-                batch_metric_values = custom_fn(target_physical, output_physical)
-                if custom_fn.allow_per_batch_evaluation:
-                    metrics.update(per_variable_metrics(custom_config, batch_metric_values, variable_names))
-                else:
-                    metrics[custom_config.unique_string()] = batch_metric_values
+                _ = self.process_batch_metric(
+                    metrics,
+                    custom_metric["config"],
+                    custom_metric["function"],
+                    {"target_data": target_physical, "output": output_physical},
+                    variable_names=variable_names,
+                )
         self.running_consolidation(metrics, self.metric_config_mapping, batch_size=input_data.shape[0])
         return input_data, target_data, output
 
