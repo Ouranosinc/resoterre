@@ -10,6 +10,8 @@ Contributors: Contributors: Francis Charette-Migneault (:user:`fmigneault`), Bla
 
 Changes
 ^^^^^^^
+* Add spatio-temporal distribution metric (:issue:`197`, :pull:`216`)
+* Add support for shared running validation state across metrics (:pull:`216`)
 * Update preprocessing path naming conventions from being keyed by experiment-name to model-scenario. (:pull:`#213`)
 * Change Python requirement to ``>=3.12.0``. (:pull:`#212`)
 * Change default Comet ML image format to PNG. (:pull:`#212`)

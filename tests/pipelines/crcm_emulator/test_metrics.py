@@ -516,3 +516,124 @@ def test_check_target_normalization_validates_variable_and_units():
         check_target_normalization({"xyz": "celsius"})
     with pytest.raises(ValueError, match="Unknown target normalization"):
         check_target_normalization({"tas": "bad"})
+
+
+class TestTDigestBaseReducer:
+    def test_accumulate_none(self):
+        reducer = metrics.TDigestBaseReducer()
+        target_tdigest_array = np.empty((2, 16, 16), dtype=object)
+        output_tdigest_array = np.empty((2, 16, 16), dtype=object)
+        for index, _ in np.ndenumerate(target_tdigest_array):
+            target_tdigest_array[index] = TDigest(max_centroids=100)
+        for index, _ in np.ndenumerate(output_tdigest_array):
+            output_tdigest_array[index] = TDigest(max_centroids=100)
+        result, weight = reducer.accumulate(
+            None, batch_value=(target_tdigest_array, output_tdigest_array), batch_size=-1
+        )  # batch size is ignored here
+        assert len(result) == 2
+        assert isinstance(result[0], np.ndarray)
+        assert isinstance(result[1], np.ndarray)
+        assert isinstance(result[0][0, 0, 0], TDigest)
+        assert weight == 1.0
+
+    def test_accumulate_2nd(self):
+        reducer = metrics.TDigestBaseReducer()
+        target_tdigest_array = np.empty((2, 16, 16), dtype=object)
+        output_tdigest_array = np.empty((2, 16, 16), dtype=object)
+        for index, _ in np.ndenumerate(target_tdigest_array):
+            target_tdigest_array[index] = TDigest(max_centroids=100)
+            target_tdigest_array[index].update(3.0)
+        for index, _ in np.ndenumerate(output_tdigest_array):
+            output_tdigest_array[index] = TDigest(max_centroids=100)
+            output_tdigest_array[index].update(2.0)
+        reducer_state = reducer.accumulate(
+            None, batch_value=(target_tdigest_array, output_tdigest_array), batch_size=-1
+        )  # batch size is ignored here
+        assert reducer_state[0][0][0, 0, 0].n_values == 1
+        assert reducer_state[0][0][0, 0, 0].max() == 3.0
+        assert reducer_state[0][1][0, 0, 0].n_values == 1
+        assert reducer_state[0][1][0, 0, 0].max() == 2.0
+        target_tdigest_array = np.empty((2, 16, 16), dtype=object)
+        output_tdigest_array = np.empty((2, 16, 16), dtype=object)
+        for index, _ in np.ndenumerate(target_tdigest_array):
+            target_tdigest_array[index] = TDigest(max_centroids=100)
+            target_tdigest_array[index].update(1.0)
+        for index, _ in np.ndenumerate(output_tdigest_array):
+            output_tdigest_array[index] = TDigest(max_centroids=100)
+            output_tdigest_array[index].update(4.0)
+        result, weight = reducer.accumulate(
+            reducer_state, batch_value=(target_tdigest_array, output_tdigest_array), batch_size=-1
+        )  # batch size is ignored here
+        assert len(result) == 2
+        assert isinstance(result[0], np.ndarray)
+        assert isinstance(result[1], np.ndarray)
+        assert isinstance(result[0][0, 0, 0], TDigest)
+        assert result[0][0, 0, 0].n_values == 2
+        assert result[0][0, 0, 0].max() == 3.0
+        assert result[1][0, 0, 0].n_values == 2
+        assert result[1][0, 0, 0].max() == 4.0
+        assert weight == 1.0
+
+    def test_finalize(self):
+        reducer = metrics.TDigestBaseReducer()
+        target_tdigest_array = np.empty((2, 16, 16), dtype=object)
+        output_tdigest_array = np.empty((2, 16, 16), dtype=object)
+        for index, _ in np.ndenumerate(target_tdigest_array):
+            target_tdigest_array[index] = TDigest(max_centroids=100)
+        for index, _ in np.ndenumerate(output_tdigest_array):
+            output_tdigest_array[index] = TDigest(max_centroids=100)
+        result = reducer.finalize(((target_tdigest_array, output_tdigest_array), 1.0))
+        assert isinstance(result[0], np.ndarray)
+        assert isinstance(result[1], np.ndarray)
+        assert isinstance(result[0][0, 0, 0], TDigest)
+
+
+def test_tdigest_spatial_average_reducer():
+    reducer = metrics.TDigestSpatialAverageReducer()
+    target_tdigest_array = np.empty((3, 2, 2), dtype=object)
+    output_tdigest_array = np.empty((3, 2, 2), dtype=object)
+    i = 0
+    for index, _ in np.ndenumerate(target_tdigest_array):
+        target_tdigest_array[index] = TDigest(max_centroids=100)
+        target_tdigest_array[index].update(float(i))
+        i += 1
+    for index, _ in np.ndenumerate(output_tdigest_array):
+        output_tdigest_array[index] = TDigest(max_centroids=100)
+        output_tdigest_array[index].update(2.0)
+    result = reducer.finalize(((target_tdigest_array, output_tdigest_array), 1.0))
+    assert len(result) == 2
+    assert isinstance(result[0], np.ndarray)
+    assert isinstance(result[1], np.ndarray)
+    assert result[0].shape == (3,)
+    assert result[1].shape == (3,)
+    assert isinstance(result[0][0], TDigest)
+    assert result[0][1].n_values == 4
+    assert result[0][1].min() == 4.0
+    assert result[0][1].mean() == 5.5
+    assert result[0][1].max() == 7.0
+
+
+def test_tdigest_metric():
+    metric = metrics.TDigestMetric()
+    target_data, output = metric(
+        torch.full((4, 2, 16, 16), fill_value=1.0, dtype=torch.float32),
+        torch.full((4, 2, 16, 16), fill_value=2.0, dtype=torch.float32),
+    )
+    assert target_data.shape == (2, 16, 16)
+    assert output.shape == (2, 16, 16)
+    assert isinstance(target_data[0, 0, 0], TDigest)
+    assert isinstance(output[0, 0, 0], TDigest)
+    assert target_data[0, 0, 0].n_values == 4
+    assert output[0, 0, 0].n_values == 4
+    assert target_data[0, 0, 0].max() == 1.0
+    assert output[0, 0, 0].max() == 2.0
+
+
+def test_spatio_temporal_distribution_metric():
+    metric = metrics.SpatioTemporalDistribution()
+    target_data, output = metric(
+        torch.full((4, 2, 16, 16), fill_value=1.0, dtype=torch.float32),
+        torch.full((4, 2, 16, 16), fill_value=2.0, dtype=torch.float32),
+    )
+    assert target_data.shape == (2, 16, 16)
+    assert output.shape == (2, 16, 16)
