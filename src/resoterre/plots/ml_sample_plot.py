@@ -172,6 +172,26 @@ def ml_sample_figures(
             k += 1
 
 
+def _finite_bounds(data: np.ndarray) -> tuple[float | None, float | None]:
+    """
+    Compute finite minimum and maximum values of an array for color scaling.
+
+    Parameters
+    ----------
+    data : np.ndarray
+        Input data array.
+
+    Returns
+    -------
+    tuple[float | None, float | None]
+        Minimum and maximum finite values, or ``(None, None)`` if no finite values exist.
+    """
+    finite_values = data[np.isfinite(data)]
+    if finite_values.size == 0:
+        return None, None
+    return float(finite_values.min()), float(finite_values.max())
+
+
 def balanced_ml_sample_figures(
     path_figure: Path,
     input_data: np.ndarray,
@@ -275,6 +295,8 @@ def balanced_ml_sample_figure(
         for ax in row_axes:
             ax.axis("off")
 
+    target_bounds = [_finite_bounds(target_data[i, :, :]) for i in range(n_targets)]
+
     categories = [
         ("Input", input_data, n_inputs, input_names),
         ("Target", target_data, n_targets, target_names),
@@ -290,11 +312,12 @@ def balanced_ml_sample_figure(
             ax = axes[row, col]
             ax.axis("on")
             ax.set_title(f"{category}: {names[channel_idx]}" if names and channel_idx < len(names) else category)
-            ax.pcolormesh(
-                numpy_data[channel_idx, :, :],
-                vmin=-1,
-                vmax=1,
-            )
+            channel_data = numpy_data[channel_idx, :, :]
+            if category in ("Target", "Output") and channel_idx < n_targets:
+                vmin, vmax = target_bounds[channel_idx]
+            else:
+                vmin, vmax = _finite_bounds(channel_data)
+            ax.pcolormesh(channel_data, vmin=vmin, vmax=vmax)
         col_offset += block_cols
     fig.tight_layout()
     return fig
