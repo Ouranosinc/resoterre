@@ -288,7 +288,14 @@ def balanced_ml_sample_figure(
                 best_cols_per_category = cols_per_category
 
     n_cols = sum(best_cols_per_category)
-    fig, axes = plt.subplots(best_rows, n_cols, figsize=(4 * n_cols, 4 * best_rows), squeeze=False)
+    n_colorbar_cols = best_cols_per_category[1] + best_cols_per_category[2]
+    fig, axes = plt.subplots(
+        best_rows,
+        n_cols,
+        figsize=(4 * n_cols + 0.6 * n_colorbar_cols, 4 * best_rows),
+        squeeze=False,
+        layout="constrained",
+    )
 
     # Start with all axes hidden, then activate only those mapped to actual channels.
     for row_axes in axes:
@@ -317,7 +324,8 @@ def balanced_ml_sample_figure(
                 vmin, vmax = target_bounds[channel_idx]
             else:
                 vmin, vmax = _finite_bounds(channel_data)
-            ax.pcolormesh(channel_data, vmin=vmin, vmax=vmax)
+            mesh = ax.pcolormesh(channel_data, vmin=vmin, vmax=vmax)
+            if category in ("Target", "Output"):
+                fig.colorbar(mesh, ax=ax, fraction=0.046, pad=0.04)
         col_offset += block_cols
-    fig.tight_layout()
     return fig
