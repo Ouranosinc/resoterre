@@ -107,7 +107,7 @@ def test_violin_plot_in_log_validation_metrics_to_experiment():
             inference=CRCMEmulatorInferenceConfig(
                 evaluation_metrics=[SpatioTemporalDistributionConfig(plot=BasePlotConfig(figure_type="violin_plot"))]
             ),
-            logger=ExperimentLoggerConfig(offline_directory=Path(tmp_dir)),
+            logger=ExperimentLoggerConfig(disabled=True, offline_directory=Path(tmp_dir)),
         )
         runner = CRCMEmulatorTrainingFromConfig(config=config)
         runner.metric_config_mapping = crcm_emulator_metrics_mapping(config)
@@ -115,4 +115,5 @@ def test_violin_plot_in_log_validation_metrics_to_experiment():
             metric_config, validation_result, config.data.crcm_variables
         )
         runner.log_validation_metrics_to_experiment(epoch=1)
+        assert Path(tmp_dir, "validation_pr-spatio_temporal_distribution-0.png").is_file()
         assert Path(tmp_dir, "validation_tas-spatio_temporal_distribution-0.png").is_file()

@@ -29,6 +29,7 @@ from resoterre.pipelines.crcm_emulator.crcm_emulator_workflow import (
     crcm_emulator_parse_config,
 )
 from resoterre.pipelines.crcm_emulator.crcm_emulator_zarr import PredictionZarrWriter
+from resoterre.pipelines.crcm_emulator.diagnostics_output import diagnostic_plot_kwargs
 from resoterre.pipelines.crcm_emulator.experiment_logger import config_to_experiment_parameters
 from resoterre.pipelines.crcm_emulator.losses import AVAILABLE_LOSSES, Loss
 from resoterre.pipelines.crcm_emulator.metrics import (
@@ -955,6 +956,24 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
                     {"data": plot_data[1][0], "side": "high", "color": "dodgerblue", "label": "Output"},
                 ]
         return plot_data
+
+    def diagnostic_plot_kwargs(self, name: str, figure_type: str) -> dict[str, Any]:
+        """
+        Return keyword arguments for the diagnostic plot based on the metric name and figure type.
+
+        Parameters
+        ----------
+        name : str
+            The name of the metric.
+        figure_type : str
+            The type of the figure to be plotted.
+
+        Returns
+        -------
+        dict[str, Any]
+            A dictionary of keyword arguments for the diagnostic plot.
+        """
+        return diagnostic_plot_kwargs(name, figure_type)
 
     def log_validation_metrics_to_experiment(self, epoch: int) -> None:
         """

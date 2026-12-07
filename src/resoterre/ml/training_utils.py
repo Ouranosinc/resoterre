@@ -20,7 +20,6 @@ from resoterre.data_management.timeseries import MultiTimeseries
 from resoterre.logging_utils import CustomLogging, logging_delay_sequence, readable_delta_t
 from resoterre.ml.ml_loops import MinimaTracker
 from resoterre.ml.ml_utils import log_device_info
-from resoterre.pipelines.crcm_emulator.diagnostics_output import diagnostic_plot_kwargs
 from resoterre.pipelines.crcm_emulator.experiment_logger import CometMLLogger
 from resoterre.plots.utils import figure_dispatcher
 
@@ -544,6 +543,24 @@ class NNTraining(ABC):
         """
         return plot_data
 
+    def diagnostic_plot_kwargs(self, name: str, figure_type: str) -> dict[str, Any]:
+        """
+        Return keyword arguments for the diagnostic plot based on the metric name and figure type.
+
+        Parameters
+        ----------
+        name : str
+            The name of the metric.
+        figure_type : str
+            The type of the figure to be plotted.
+
+        Returns
+        -------
+        dict[str, Any]
+            A dictionary of keyword arguments for the diagnostic plot.
+        """
+        return {"title": name}
+
     def log_validation_metrics_to_experiment(self, epoch: int) -> None:
         """
         Log all consolidated (mean-aggregated) validation metrics to the experiment logger.
@@ -572,7 +589,7 @@ class NNTraining(ABC):
             plot_config = self.metric_config_mapping[key].plot
             if plot_config is None:
                 continue
-            plot_kwargs = diagnostic_plot_kwargs(key, figure_type=plot_config.figure_type)
+            plot_kwargs = self.diagnostic_plot_kwargs(key, figure_type=plot_config.figure_type)
             figure = figure_dispatcher(
                 figure_type=plot_config.figure_type,
                 data=self.plot_data_transform(plot_data),
