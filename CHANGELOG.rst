@@ -6,7 +6,7 @@ Changelog
 `Unreleased <https://github.com/Ouranosinc/resoterre>`_ (latest)
 ----------------------------------------------------------------
 
-Contributors: Contributors: Francis Charette-Migneault (:user:`fmigneault`), Blaise Gauvin St-Denis (:user:`bstdenis`), Hager Radi (:user:`hager.radi`), Christina Isaicu (:user:`cisaic`)
+Contributors: Contributors: Francis Charette-Migneault (:user:`fmigneault`), Blaise Gauvin St-Denis (:user:`bstdenis`), Hager Radi (:user:`hager.radi`), Christina Isaicu (:user:`cisaic`), Aldo Zaimi (:user:`aldoz-mila`)
 
 Changes
 ^^^^^^^
@@ -41,6 +41,7 @@ Changes
 
 Fixes
 ^^^^^
+* Fix Zarr dataset caching in ``CRCMEmulatorDataset`` by avoiding redundant opens in ``__init__``, keeping cached handles open across ``__getitem__`` calls with LRU eviction, and excluding open handles when pickling for spawned ``DataLoader`` workers. (:pull:`246`).
 * Fix use of metrics mapping for metrics that cannot be computed per batch. (:pull:`215`).
 * Fix Ruff PEP 695 checks by updating configuration generics and the recursive data loader type alias to Python 3.12 syntax. (:pull:`#212`)
 * Fix transition from historical to ssp periods in GCM and CRCM preprocessing. (:issue:`153`, :pull:`134`).
