@@ -3,7 +3,7 @@
 import re
 from typing import Any, ClassVar, Literal, Self
 
-from pydantic import create_model, model_validator
+from pydantic import model_validator
 
 from resoterre.config.base import BaseConfig, BasePlotConfig
 
@@ -116,13 +116,6 @@ class BaseMetricConfig(BaseConfig):
         return metric_str
 
 
-SpatioTemporalDistributionConfig = create_model(
-    "SpatioTemporalDistributionConfig",
-    __base__=BaseMetricConfig,
-    name=(Literal["spatio_temporal_distribution"], "spatio_temporal_distribution"),
-)
-
-
 class RMSEConfig(BaseMetricConfig):
     """
     Root mean squared error metric configuration.
@@ -209,6 +202,16 @@ class MeanBiasConfig(BaseMetricConfig):
     """
 
     name: Literal["mean_bias"] = "mean_bias"
+
+
+class SpatioTemporalDistributionConfig(BaseMetricConfig):
+    """
+    Spatio-temporal distribution metric configuration.
+
+    See BaseMetricConfig for shared attributes.
+    """
+
+    name: Literal["spatio_temporal_distribution"] = "spatio_temporal_distribution"
 
 
 class TemporalQuantileBiasMapConfig(BaseMetricConfig):
