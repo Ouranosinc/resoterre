@@ -20,7 +20,7 @@ from resoterre.data_management.timeseries import MultiTimeseries
 from resoterre.logging_utils import CustomLogging, logging_delay_sequence, readable_delta_t
 from resoterre.ml.ml_loops import MinimaTracker
 from resoterre.ml.ml_utils import log_device_info
-from resoterre.pipelines.crcm_emulator.diagnostics_output import diagnostic_title
+from resoterre.pipelines.crcm_emulator.diagnostics_output import diagnostic_plot_kwargs
 from resoterre.pipelines.crcm_emulator.experiment_logger import CometMLLogger
 from resoterre.plots.utils import figure_dispatcher
 
@@ -528,6 +528,22 @@ class NNTraining(ABC):
                         if timeseries.values
                     }
 
+    def plot_data_transform(self, plot_data: Any) -> Any:
+        """
+        Transform the plot data before visualization.
+
+        Parameters
+        ----------
+        plot_data : Any
+            The raw plot data.
+
+        Returns
+        -------
+        Any
+            The transformed plot data.
+        """
+        return plot_data
+
     def log_validation_metrics_to_experiment(self, epoch: int) -> None:
         """
         Log all consolidated (mean-aggregated) validation metrics to the experiment logger.
@@ -551,16 +567,17 @@ class NNTraining(ABC):
         self.experiment_logger.log_metrics(
             with_split(validation_metrics_summary, "validation"), step=self.total_iterations, epoch=epoch
         )
-        for key, nd_array in self.validation_diagnostics.items():
+        for key, plot_data in self.validation_diagnostics.items():
             # ToDo: Some diagnostic data should also be saved to disk for later use in publication figures.
             plot_config = self.metric_config_mapping[key].plot
             if plot_config is None:
                 continue
+            plot_kwargs = diagnostic_plot_kwargs(key, figure_type=plot_config.figure_type)
             figure = figure_dispatcher(
                 figure_type=plot_config.figure_type,
-                data=nd_array.numpy(),
-                title=diagnostic_title(key),
-                figure_kwargs=plot_config.figure_kwargs,
+                data=self.plot_data_transform(plot_data),
+                title=plot_kwargs.get("title", ""),
+                figure_kwargs={**plot_config.figure_kwargs, **{k: v for k, v in plot_kwargs.items() if k != "title"}},
             )
             self.experiment_logger.log_figure(figure, name=f"validation_{key}", step=self.total_iterations)
 

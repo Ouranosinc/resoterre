@@ -126,9 +126,7 @@ def metrics_to_floats(metrics: dict[str, torch.Tensor]) -> dict[str, float]:
     return dict(zip(metrics.keys(), values, strict=True))
 
 
-def per_variable_metrics(
-    config: BaseMetricConfig, values: torch.Tensor, variable_names: list[str]
-) -> dict[str, torch.Tensor]:
+def per_variable_metrics(config: BaseMetricConfig, values: Any, variable_names: list[str]) -> dict[str, torch.Tensor]:
     """
     Split a metric computed for each variable into one scalar metric per variable.
 
@@ -136,17 +134,32 @@ def per_variable_metrics(
     ----------
     config : BaseMetricConfig
         Metric configuration containing the name of the metric.
-    values : torch.Tensor
+    values : Any
         Metric values with variables on the first axis. Any remaining dimensions are preserved per variable.
     variable_names : list[str]
         Names of the variables, in channel order.
 
     Returns
     -------
-    dict[str, torch.Tensor]
+    dict[str, Any]
         Per-variable metrics, named ``<variable>/<metric>`` (e.g. ``tas/rmse``), so that Comet groups metrics by
         variable.
     """
+    if isinstance(values, tuple):
+        # Currently this only happens with TDigest objects.
+        per_variable_dict = {}
+        for item in values:
+            item_dict = {
+                f"{config.unique_string(variable_name)}": value
+                for variable_name, value in zip(variable_names, item, strict=True)
+                if not config.variables or variable_name in config.variables
+            }
+            for key, value in item_dict.items():
+                if key not in per_variable_dict:
+                    per_variable_dict[key] = [np.array(value, dtype=object, ndmin=1)]
+                else:
+                    per_variable_dict[key].append(np.array(value, dtype=object, ndmin=1))
+        return {key: tuple(values) for key, values in per_variable_dict.items()}
     return {
         f"{config.unique_string(variable_name)}": value
         for variable_name, value in zip(variable_names, values, strict=True)

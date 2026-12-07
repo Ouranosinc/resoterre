@@ -549,6 +549,7 @@ def test_log_validation_metrics_to_experiment_local_figure():
                 )
             },
             total_iterations=0,
+            plot_data_transform=lambda x: x.numpy(),
         )
         training_utils.NNTraining.log_validation_metrics_to_experiment(dummy_class, epoch=1)  # type: ignore[arg-type]
         assert Path(tmp_dir, "validation_tas-bias_map-0.png").is_file()

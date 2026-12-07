@@ -10,6 +10,7 @@ from typing import Any, cast
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
+from fastdigest import TDigest
 from torch.utils import data as td
 from tqdm import tqdm
 
@@ -950,6 +951,30 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
             self.experiment_logger.log_metrics(
                 self.interpolation_baseline_metrics, step=self.total_iterations, epoch=epoch
             )
+
+    def plot_data_transform(self, plot_data: Any) -> Any:
+        """
+        Transform the plot data before visualization.
+
+        Parameters
+        ----------
+        plot_data : Any
+            The raw plot data.
+
+        Returns
+        -------
+        Any
+            The transformed plot data.
+        """
+        if isinstance(plot_data, torch.Tensor):
+            plot_data = plot_data.numpy()
+        elif isinstance(plot_data, tuple):
+            if isinstance(plot_data[0], np.ndarray) and isinstance(plot_data[0][0], TDigest):
+                plot_data = [
+                    {"data": plot_data[0][0], "side": "low", "color": "red", "label": "Target"},
+                    {"data": plot_data[1][0], "side": "high", "color": "dodgerblue", "label": "Output"},
+                ]
+        return plot_data
 
     def log_validation_metrics_to_experiment(self, epoch: int) -> None:
         """
