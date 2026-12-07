@@ -120,14 +120,7 @@ class RMSEConfig(BaseMetricConfig):
     """
     Root mean squared error metric configuration.
 
-    Attributes
-    ----------
-    variables : tuple[str, ...], optional
-        List of variables to compute the metric for. Default is all variables.
-    plot : PlotConfig, optional
-        Plot configuration for the metric.
-    name : Literal["rmse"]
-        Name of the root mean squared error metric.
+    See BaseMetricConfig for shared attributes.
     """
 
     name: Literal["rmse"] = "rmse"
@@ -137,14 +130,10 @@ class CCCConfig(BaseMetricConfig):
     """
     Concordance correlation coefficient metric configuration.
 
+    See BaseMetricConfig for shared attributes.
+
     Attributes
     ----------
-    variables : tuple[str, ...], optional
-        List of variables to compute the metric for. Default is all variables.
-    plot : PlotConfig, optional
-        Plot configuration for the metric.
-    name : Literal["ccc"]
-        Name of the concordance correlation coefficient metric.
     eps : float
         Small constant to avoid division by zero.
     """
@@ -157,14 +146,7 @@ class WassersteinDistanceConfig(BaseMetricConfig):
     """
     Wasserstein distance metric configuration.
 
-    Attributes
-    ----------
-    variables : tuple[str, ...], optional
-        List of variables to compute the metric for. Default is all variables.
-    plot : PlotConfig, optional
-        Plot configuration for the metric.
-    name : Literal["wasserstein_distance"]
-        Name of the Wasserstein distance metric.
+    See BaseMetricConfig for shared attributes.
     """
 
     name: Literal["wasserstein_distance"] = "wasserstein_distance"
@@ -174,14 +156,7 @@ class BiasMapConfig(BaseMetricConfig):
     """
     Bias map metric configuration.
 
-    Attributes
-    ----------
-    variables : tuple[str, ...], optional
-        List of variables to compute the metric for. Default is all variables.
-    plot : PlotConfig, optional
-        Plot configuration for the metric.
-    name : Literal["bias_map"]
-        Name of the bias map metric.
+    See BaseMetricConfig for shared attributes.
     """
 
     name: Literal["bias_map"] = "bias_map"
@@ -191,14 +166,7 @@ class MeanBiasConfig(BaseMetricConfig):
     """
     Mean bias metric configuration.
 
-    Attributes
-    ----------
-    variables : tuple[str, ...], optional
-        List of variables to compute the metric for. Default is all variables.
-    plot : PlotConfig, optional
-        Plot configuration for the metric.
-    name : Literal["mean_bias"]
-        Name of the mean bias metric.
+    See BaseMetricConfig for shared attributes.
     """
 
     name: Literal["mean_bias"] = "mean_bias"
@@ -218,14 +186,10 @@ class TemporalQuantileBiasMapConfig(BaseMetricConfig):
     """
     Temporal quantile bias map metric configuration.
 
+    See BaseMetricConfig for shared attributes.
+
     Attributes
     ----------
-    variables : tuple[str, ...], optional
-        List of variables to compute the metric for. Default is all variables.
-    plot : PlotConfig, optional
-        Plot configuration for the metric.
-    name : Literal["temporal_quantile_bias_map"]
-        Name of the temporal quantile bias map metric.
     quantile : float
         Quantile to compute the metric for.
     """
@@ -238,14 +202,10 @@ class TemporalQuantileBiasConfig(BaseMetricConfig):
     """
     Temporal quantile bias metric configuration.
 
+    See BaseMetricConfig for shared attributes.
+
     Attributes
     ----------
-    variables : tuple[str, ...], optional
-        List of variables to compute the metric for. Default is all variables.
-    plot : PlotConfig, optional
-        Plot configuration for the metric.
-    name : Literal["temporal_quantile_bias"]
-        Name of the temporal quantile bias metric.
     quantile : float
         Quantile to compute the metric for.
     """
