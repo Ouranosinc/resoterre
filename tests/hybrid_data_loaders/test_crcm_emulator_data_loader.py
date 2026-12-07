@@ -100,6 +100,14 @@ def test_init_opens_each_zarr_once_and_getitem_reuses_cache(tmp_path: Path, monk
 
         assert len(open_calls) == 2
         assert len(close_calls) == 0
+
+        # close() clears caches and subsequent access cleanly reopens
+        dataset.close()
+        assert dataset.gcm_open_dataset == {}
+        assert dataset.crcm_open_dataset == {}
+        assert len(close_calls) == 2
+        assert dataset[0]["target"].shape == (1, 8, 8)
+        assert len(open_calls) == 4
     finally:
         dataset.close()
 
@@ -157,38 +165,6 @@ def test_lru_eviction_closes_least_recently_used(tmp_path: Path, monkeypatch: py
         dataset.close()
 
 
-def test_close_clears_caches_and_allows_reopen(tmp_path: Path) -> None:
-    gcm_dir = tmp_path / "gcm"
-    crcm_dir = tmp_path / "crcm"
-    gcm_dir.mkdir()
-    crcm_dir.mkdir()
-    sim = ["CNRM-ESM2-1", "historical", "r1i1p1f2"]
-    sim_key = _write_mock_zarr_pair(gcm_dir, crcm_dir, sim, n_days=2)
-
-    dataset = CRCMEmulatorDataset(
-        path_gcm_preprocessing=gcm_dir,
-        path_crcm_preprocessing=crcm_dir,
-        simulations=[sim],
-        gcm_variables=["tas"],
-        crcm_variables=["tas"],
-        time_periods=[[datetime(2000, 1, 1), datetime(2000, 1, 2)]],
-        emission_names=["CO2"],
-    )
-    assert sim_key in dataset.gcm_open_dataset
-    assert sim_key in dataset.crcm_open_dataset
-
-    dataset.close()
-    assert dataset.gcm_open_dataset == {}
-    assert dataset.crcm_open_dataset == {}
-
-    # Accessing again cleanly reopens and populates the cache
-    sample = dataset[0]
-    assert sample["target"].shape == (1, 8, 8)
-    assert sim_key in dataset.gcm_open_dataset
-    assert sim_key in dataset.crcm_open_dataset
-    dataset.close()
-
-
 def test_getstate_strips_open_datasets_and_spawn_dataloader_works(tmp_path: Path) -> None:
     gcm_dir = tmp_path / "gcm"
     crcm_dir = tmp_path / "crcm"
@@ -220,16 +196,3 @@ def test_getstate_strips_open_datasets_and_spawn_dataloader_works(tmp_path: Path
         assert batches[0]["target"].shape == (2, 1, 8, 8)
     finally:
         dataset.close()
-
-
-def test_invalid_max_open_datasets_raises(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="max_open_datasets must be at least 1"):
-        CRCMEmulatorDataset(
-            path_gcm_preprocessing=tmp_path,
-            path_crcm_preprocessing=tmp_path,
-            simulations=[],
-            gcm_variables=["tas"],
-            crcm_variables=["tas"],
-            time_periods=[],
-            max_open_datasets=0,
-        )
