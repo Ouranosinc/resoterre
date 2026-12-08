@@ -224,29 +224,29 @@ class NNTraining(ABC):
 
     def setup_lr_schedulers(
         self,
-        total_epochs: int,
-        warmup_epochs: int = 0,
+        total_steps: int,
+        warmup_steps: int = 0,
         eta_min: float = 0.0,
         warmup_start_factor: float = 1e-3,
     ) -> None:
         """
-        Set up one warm-up plus cosine-annealing scheduler per optimizer.
+        Set up one warm-up plus cosine-annealing scheduler per optimizer, stepped once per training step.
 
         Parameters
         ----------
-        total_epochs : int
-            Total number of training epochs.
-        warmup_epochs : int
-            Number of warm-up epochs.
+        total_steps : int
+            Total number of training steps.
+        warmup_steps : int
+            Number of warm-up training steps.
         eta_min : float
             Minimum learning rate for cosine annealing.
         warmup_start_factor : float
             Initial learning rate factor for warm-up.
         """
-        if total_epochs <= 0:
-            raise ValueError("total_epochs must be greater than zero")
-        if not 0 <= warmup_epochs < total_epochs:
-            raise ValueError("warmup_epochs must be between zero and total_epochs - 1")
+        if total_steps <= 0:
+            raise ValueError("total_steps must be greater than zero")
+        if not 0 <= warmup_steps < total_steps:
+            raise ValueError("warmup_steps must be between zero and total_steps - 1")
         if not 0 < warmup_start_factor <= 1:
             raise ValueError("warmup_start_factor must be in the interval (0, 1]")
 
@@ -254,20 +254,20 @@ class NNTraining(ABC):
         for model_name, optimizer in self.optimizers.items():
             cosine_scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
                 optimizer,
-                T_max=total_epochs - warmup_epochs,
+                T_max=total_steps - warmup_steps,
                 eta_min=eta_min,
             )
-            if warmup_epochs:
+            if warmup_steps:
                 warmup_scheduler = torch.optim.lr_scheduler.LinearLR(
                     optimizer,
                     start_factor=warmup_start_factor,
                     end_factor=1.0,
-                    total_iters=warmup_epochs,
+                    total_iters=warmup_steps,
                 )
                 scheduler = torch.optim.lr_scheduler.SequentialLR(
                     optimizer,
                     schedulers=[warmup_scheduler, cosine_scheduler],
-                    milestones=[warmup_epochs],
+                    milestones=[warmup_steps],
                 )
             else:
                 scheduler = cosine_scheduler
@@ -475,9 +475,17 @@ class NNTraining(ABC):
             training_values = {
                 k: v for k, v in self.metrics.last_values().items() if k not in self.validation_metrics_monitor
             }
+            if len(self.optimizers) == 1:
+                optimizer = next(iter(self.optimizers.values()))
+                training_values["learning_rate"] = optimizer.param_groups[0]["lr"]
+            else:
+                for model_name, optimizer in self.optimizers.items():
+                    training_values[f"{model_name}/learning_rate"] = optimizer.param_groups[0]["lr"]
             self.experiment_logger.log_metrics(
                 with_split(training_values, "training"), step=self.total_iterations, epoch=epoch
             )
+            for scheduler in self.lr_schedulers.values():
+                scheduler.step()
             self._log_training_step(identifier=f"end_of_training_step_epoch_{epoch}", inline=False, force=new_minima)
         self.total_samples += len(self.train_data_loader.dataset)
 
@@ -779,8 +787,6 @@ class NNTraining(ABC):
             with torch.no_grad():
                 self.validation_loop(epoch=epoch)
         self.epoch_counter += 1
-        for scheduler in self.lr_schedulers.values():
-            scheduler.step()
         self.last_epoch_end_time = time.time()
         self.early_stopping()
         self.model_states_up_to_date = True

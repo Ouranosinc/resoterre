@@ -133,9 +133,10 @@ def test_crcm_emulator_nested_config_from_yaml():
     assert config.data.coarsen_factor == 8
     assert config.model.depth == 3
     assert config.optimizer.optimizer_name == "AdamW"
-    assert config.optimizer.lr == 0.001
+    assert config.optimizer.lr == 3e-4
     assert config.data.prefetch_factor == 4
     assert config.training.figure_every_n_steps == 10
+    assert config.training.lr_warmup_steps == 50
     assert config.training.validation_metrics == [
         RMSEConfig(),
         CCCConfig(),
@@ -164,14 +165,14 @@ def test_crcm_emulator_nested_config_from_yaml():
     assert config.analysis.windows[1] == (datetime(2015, 1, 1), datetime(2100, 12, 31), "ssp245")
     assert config.analysis.surface_variables["tas"] == "ta"
     assert config.experiment_name == "cnrm-ssp245"
-    assert CRCMEmulatorConfig().optimizer.lr == 0.01
+    assert CRCMEmulatorConfig().optimizer.lr == 3e-4
     with pytest.raises(ValidationError):
         CRCMEmulatorConfig.model_validate({"unet_depth": 2})
 
     config_dict = CRCMEmulatorTrainingFromConfig.config_dict(SimpleNamespace(config=config))  # type: ignore[arg-type]
     assert "logger" not in config_dict
     assert config_dict["model"]["depth"] == 3
-    assert config_dict["optimizer"]["lr"] == 0.001
+    assert config_dict["optimizer"]["lr"] == 3e-4
     assert config_dict["paths"]["output"] == "/Path/to/output"
     json.dumps(config_dict)
 

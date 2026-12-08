@@ -330,7 +330,7 @@ def test_crcm_emulator_training_lr_scheduler_and_early_stopping(monkeypatch):
             ),
             optimizer=OptimizerConfig(lr=1e-3),
             training=CRCMEmulatorTrainingConfig(
-                nb_of_epochs=4, device="cpu", lr_scheduler=True, lr_warmup_epochs=1, early_stopping_patience=1
+                nb_of_epochs=4, device="cpu", lr_scheduler=True, lr_warmup_steps=1, early_stopping_patience=1
             ),
         )
         runner = crcm_emulator_training.CRCMEmulatorTrainingFromConfig(config=config)
@@ -346,6 +346,7 @@ def test_crcm_emulator_training_lr_scheduler_and_early_stopping(monkeypatch):
         runner.validation_data_loaders = {"val": td.DataLoader(validation_dataset, 4, shuffle=False)}
         runner.validation_data_loader = runner.validation_data_loaders["val"]
         runner.init_unet()
+        runner.experiment_logger.experiment = MagicMock()
         assert runner.patience == 1
         assert set(runner.lr_schedulers) == {"UNet"}
         optimizer = runner.optimizers["UNet"]
@@ -355,7 +356,14 @@ def test_crcm_emulator_training_lr_scheduler_and_early_stopping(monkeypatch):
         runner.training_loop()
         assert runner.early_stopping_triggered
         assert runner.epoch_counter == 1  # stopped long before nb_of_epochs
-        assert optimizer.param_groups[0]["lr"] == pytest.approx(1e-3)  # warm-up completed after one epoch
+        # 2 steps in epoch 1: step 1 at warm-up start, step 2 at peak lr, then cosine decay has begun
+        logged_lrs = [
+            call.args[0]["training_learning_rate"]
+            for call in runner.experiment_logger.experiment.log_metrics.call_args_list
+            if "training_learning_rate" in call.args[0]
+        ]
+        assert logged_lrs == pytest.approx([1e-3 * 1e-3, 1e-3])
+        assert optimizer.param_groups[0]["lr"] < 1e-3
 
 
 def test_crcm_emulator_training_shuffling_depends_on_seed_and_epoch_only():
