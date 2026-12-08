@@ -160,10 +160,11 @@ class CRCMEmulatorTrainingConfig(BaseConfig):
         training and log it to Comet ML, as a constant line next to the validation metrics. The baseline is only
         scored, never computed: it is skipped with a warning if missing or incomplete.
     lr_scheduler : bool
-        Decay the learning rate with cosine annealing over ``nb_of_epochs`` (stepped once per epoch), after an optional
-        linear warm-up. If False, the learning rate stays constant.
-    lr_warmup_epochs : int
-        Number of linear warm-up epochs, only used if ``lr_scheduler`` is True. Must be smaller than ``nb_of_epochs``.
+        Decay the learning rate with cosine annealing over the training steps (stepped once per training step), after
+        an optional linear warm-up. If False, the learning rate stays constant.
+    lr_warmup_steps : int
+        Number of linear warm-up training steps, only used if ``lr_scheduler`` is True. Must be smaller than the total
+        number of training steps.
     lr_min : float
         Minimum learning rate reached by the cosine annealing, only used if ``lr_scheduler`` is True.
     early_stopping_patience : int, optional
@@ -176,7 +177,7 @@ class CRCMEmulatorTrainingConfig(BaseConfig):
     seed: int | None = 42
     figure_every_n_steps: int = Field(default=100, ge=0)
     lr_scheduler: bool = False
-    lr_warmup_epochs: int = Field(default=0, ge=0)
+    lr_warmup_steps: int = Field(default=0, ge=0)
     lr_min: float = Field(default=0.0, ge=0.0)
     early_stopping_patience: int | None = Field(default=None, ge=1)
     validation_metrics: list[BaseMetricConfig] = Field(default_factory=lambda: [RMSEConfig()])
@@ -247,7 +248,7 @@ class CRCMEmulatorConfig(BaseConfig):
     plot : CRCMEmulatorPlotConfig
         Plotting configuration.
     optimizer : OptimizerConfig
-        Optimizer configuration. Default learning rate is 0.01.
+        Optimizer configuration. Default learning rate is 3e-4.
     loss : CRCMEmulatorLossConfig
         Loss weights configuration.
     training : CRCMEmulatorTrainingConfig
@@ -291,7 +292,7 @@ class CRCMEmulatorConfig(BaseConfig):
     preprocessing: CRCMEmulatorPreprocessingConfig = Field(default_factory=CRCMEmulatorPreprocessingConfig)
     data: CRCMEmulatorDataConfig = Field(default_factory=CRCMEmulatorDataConfig)
     model: CRCMEmulatorModelConfig = Field(default_factory=CRCMEmulatorModelConfig)
-    optimizer: OptimizerConfig = Field(default_factory=lambda: OptimizerConfig(lr=0.01))
+    optimizer: OptimizerConfig = Field(default_factory=lambda: OptimizerConfig(lr=3e-4))
     loss: CRCMEmulatorLossConfig = Field(default_factory=CRCMEmulatorLossConfig)
     training: CRCMEmulatorTrainingConfig = Field(default_factory=CRCMEmulatorTrainingConfig)
     # TODO: not used, consider removing
