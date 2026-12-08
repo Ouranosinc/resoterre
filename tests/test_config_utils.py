@@ -134,8 +134,11 @@ def test_crcm_emulator_nested_config_from_yaml():
     assert config.model.depth == 3
     assert config.optimizer.optimizer_name == "AdamW"
     assert config.optimizer.lr == 3e-4
+    assert config.data.target_normalization == {"tas": "z_score", "pr": "min_max"}
     assert config.data.prefetch_factor == 4
-    assert config.training.figure_every_n_steps == 10
+    assert config.loss.default == {"mse": 0.0, "mae": 1.0, "ssim": 0.0}
+    assert config.training.nb_of_epochs == 20
+    assert config.training.figure_every_n_steps == 100
     assert config.training.lr_warmup_steps == 50
     assert config.training.validation_metrics == [
         RMSEConfig(),

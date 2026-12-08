@@ -130,7 +130,7 @@ class CRCMEmulatorLossConfig(BaseConfig):
         ``{"pr": {"mae": 2.0}}``), replacing ``default`` for these variables.
     """
 
-    default: dict[str, Annotated[float, Field(ge=0)]] = Field(default_factory=lambda: {"mse": 1.0})
+    default: dict[str, Annotated[float, Field(ge=0)]] = Field(default_factory=lambda: {"mae": 1.0})
     variables: dict[str, dict[str, Annotated[float, Field(ge=0)]]] | None = None
 
 
@@ -172,10 +172,10 @@ class CRCMEmulatorTrainingConfig(BaseConfig):
         None disables early stopping.
     """
 
-    nb_of_epochs: int = 10
+    nb_of_epochs: int = 20
     device: str = "cpu"
     seed: int | None = 42
-    figure_every_n_steps: int = Field(default=10, ge=0)
+    figure_every_n_steps: int = Field(default=100, ge=0)
     lr_scheduler: bool = False
     lr_warmup_steps: int = Field(default=0, ge=0)
     lr_min: float = Field(default=0.0, ge=0.0)
