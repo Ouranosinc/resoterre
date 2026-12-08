@@ -228,3 +228,5 @@ dataset/
 output/
 outputs/
 workflow/
+
+spec/
