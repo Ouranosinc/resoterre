@@ -172,6 +172,26 @@ def ml_sample_figures(
             k += 1
 
 
+def _finite_bounds(data: np.ndarray) -> tuple[float | None, float | None]:
+    """
+    Compute finite minimum and maximum values of an array for color scaling.
+
+    Parameters
+    ----------
+    data : np.ndarray
+        Input data array.
+
+    Returns
+    -------
+    tuple[float | None, float | None]
+        Minimum and maximum finite values, or ``(None, None)`` if no finite values exist.
+    """
+    finite_values = data[np.isfinite(data)]
+    if finite_values.size == 0:
+        return None, None
+    return float(finite_values.min()), float(finite_values.max())
+
+
 def balanced_ml_sample_figures(
     path_figure: Path,
     input_data: np.ndarray,
@@ -268,12 +288,21 @@ def balanced_ml_sample_figure(
                 best_cols_per_category = cols_per_category
 
     n_cols = sum(best_cols_per_category)
-    fig, axes = plt.subplots(best_rows, n_cols, figsize=(4 * n_cols, 4 * best_rows), squeeze=False)
+    n_colorbar_cols = best_cols_per_category[1] + best_cols_per_category[2]
+    fig, axes = plt.subplots(
+        best_rows,
+        n_cols,
+        figsize=(4 * n_cols + 0.6 * n_colorbar_cols, 4 * best_rows),
+        squeeze=False,
+        layout="constrained",
+    )
 
     # Start with all axes hidden, then activate only those mapped to actual channels.
     for row_axes in axes:
         for ax in row_axes:
             ax.axis("off")
+
+    target_bounds = [_finite_bounds(target_data[i, :, :]) for i in range(n_targets)]
 
     categories = [
         ("Input", input_data, n_inputs, input_names),
@@ -290,11 +319,13 @@ def balanced_ml_sample_figure(
             ax = axes[row, col]
             ax.axis("on")
             ax.set_title(f"{category}: {names[channel_idx]}" if names and channel_idx < len(names) else category)
-            ax.pcolormesh(
-                numpy_data[channel_idx, :, :],
-                vmin=-1,
-                vmax=1,
-            )
+            channel_data = numpy_data[channel_idx, :, :]
+            if category in ("Target", "Output") and channel_idx < n_targets:
+                vmin, vmax = target_bounds[channel_idx]
+            else:
+                vmin, vmax = _finite_bounds(channel_data)
+            mesh = ax.pcolormesh(channel_data, vmin=vmin, vmax=vmax)
+            if category in ("Target", "Output"):
+                fig.colorbar(mesh, ax=ax, fraction=0.046, pad=0.04)
         col_offset += block_cols
-    fig.tight_layout()
     return fig

@@ -6,7 +6,7 @@ Changelog
 `Unreleased <https://github.com/Ouranosinc/resoterre>`_ (latest)
 ----------------------------------------------------------------
 
-Contributors: Contributors: Francis Charette-Migneault (:user:`fmigneault`), Blaise Gauvin St-Denis (:user:`bstdenis`), Hager Radi (:user:`hager.radi`), Christina Isaicu (:user:`cisaic`)
+Contributors: Contributors: Francis Charette-Migneault (:user:`fmigneault`), Blaise Gauvin St-Denis (:user:`bstdenis`), Hager Radi (:user:`hager.radi`), Christina Isaicu (:user:`cisaic`), Aldo Zaimi (:user:`aldoz-mila`)
 
 Changes
 ^^^^^^^
@@ -41,6 +41,7 @@ Changes
 
 Fixes
 ^^^^^
+* Fix hardcoded ``[-1, 1]`` color scale in ``balanced_ml_sample_figure`` by computing per-channel min max bounds and sharing target bounds across target and output subplots, as well as adding colorbars to target/output subplots. (:issue:`239`, :pull:`243`).
 * Fix use of metrics mapping for metrics that cannot be computed per batch. (:pull:`215`).
 * Fix Ruff PEP 695 checks by updating configuration generics and the recursive data loader type alias to Python 3.12 syntax. (:pull:`#212`)
 * Fix transition from historical to ssp periods in GCM and CRCM preprocessing. (:issue:`153`, :pull:`134`).
