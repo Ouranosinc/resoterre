@@ -92,6 +92,8 @@ class CRCMEmulatorDataset(td.Dataset):  # type: ignore[misc]
         self.normalize = normalize
         self.target_normalization = target_normalization or {}
         check_target_normalization(self.target_normalization)
+        if max_open_datasets < 1:
+            raise ValueError(f"max_open_datasets must be at least 1, got {max_open_datasets}.")
         self.max_open_datasets = max_open_datasets
         # Only using 850 hPa level for the mask
         self.mask_dimensions = 0
@@ -107,19 +109,14 @@ class CRCMEmulatorDataset(td.Dataset):  # type: ignore[misc]
             gcm_str = f"{simulation[0]}_{simulation[1]}_{simulation[2]}"
             self.valid_time_idx[gcm_str] = []
 
-            zarr_directory = Path(path_gcm_preprocessing, f"crcm_emulator_input_{gcm_str}.zarr")
-            self.gcm_zarr[gcm_str] = zarr_directory
-            xarray_dataset_gcm = xarray.open_dataset(zarr_directory, engine="zarr")
-            variables_in_gcm_zarr = xarray_dataset_gcm["variable_names"].values.tolist()
-            xarray_dataset_gcm.close()
-            xarray_dataset_gcm = self.get_open_dataset("gcm", gcm_str)
+            self.gcm_zarr[gcm_str] = Path(path_gcm_preprocessing, f"crcm_emulator_input_{gcm_str}.zarr")
+            self.crcm_zarr[gcm_str] = Path(path_crcm_preprocessing, f"crcm_emulator_output_{gcm_str}.zarr")
 
-            zarr_directory = Path(path_crcm_preprocessing, f"crcm_emulator_output_{gcm_str}.zarr")
-            self.crcm_zarr[gcm_str] = zarr_directory
-            xarray_dataset_crcm = xarray.open_dataset(zarr_directory, engine="zarr")
-            variables_in_crcm_zarr = xarray_dataset_crcm["variable_names"].values.tolist()
-            xarray_dataset_crcm.close()
+            xarray_dataset_gcm = self.get_open_dataset("gcm", gcm_str)
             xarray_dataset_crcm = self.get_open_dataset("crcm", gcm_str)
+
+            variables_in_gcm_zarr = xarray_dataset_gcm["variable_names"].values.tolist()
+            variables_in_crcm_zarr = xarray_dataset_crcm["variable_names"].values.tolist()
 
             gcm_variable_idx = [variables_in_gcm_zarr.index(variable_name) for variable_name in gcm_variables]
             crcm_variable_idx = [variables_in_crcm_zarr.index(variable_name) for variable_name in crcm_variables]
@@ -132,12 +129,33 @@ class CRCMEmulatorDataset(td.Dataset):  # type: ignore[misc]
                 crcm_computed = xarray_dataset_crcm["is_computed"][crcm_variable_idx, crcm_slice].values.all(axis=0)
                 for i in np.flatnonzero(gcm_computed & crcm_computed):
                     self.valid_time_idx[gcm_str].append((gcm_slice.start + int(i), crcm_slice.start + int(i)))
-            xarray_dataset_gcm.close()
-            xarray_dataset_crcm.close()
         self.valid_idx = []
         for key, value in self.valid_time_idx.items():
             for x, y in value:
                 self.valid_idx.append((key, x, y))
+
+    def __getstate__(self) -> dict[str, Any]:
+        """
+        Return picklable dataset state without open xarray handles.
+
+        Returns
+        -------
+        dict[str, Any]
+            Dataset attribute dictionary with empty open-dataset caches.
+        """
+        state = self.__dict__.copy()
+        state["gcm_open_dataset"] = {}
+        state["crcm_open_dataset"] = {}
+        return state
+
+    def close(self) -> None:
+        """Close all cached open xarray datasets and clear the caches."""
+        for ds in self.gcm_open_dataset.values():
+            ds.close()
+        self.gcm_open_dataset.clear()
+        for ds in self.crcm_open_dataset.values():
+            ds.close()
+        self.crcm_open_dataset.clear()
 
     def __len__(self) -> int:
         """
@@ -154,6 +172,8 @@ class CRCMEmulatorDataset(td.Dataset):  # type: ignore[misc]
         """
         Get an open xarray dataset for the specified dataset type and key.
 
+        Maintains an LRU cache bounded by ``max_open_datasets``.
+
         Parameters
         ----------
         dataset_type : str
@@ -167,27 +187,24 @@ class CRCMEmulatorDataset(td.Dataset):  # type: ignore[misc]
             The open xarray dataset corresponding to the specified type and key.
         """
         if dataset_type == "gcm":
-            if key not in self.gcm_open_dataset:
-                if len(self.gcm_open_dataset) >= self.max_open_datasets:
-                    oldest_key = next(iter(self.gcm_open_dataset))
-                    self.gcm_open_dataset[oldest_key].close()
-                    del self.gcm_open_dataset[oldest_key]
-                self.gcm_open_dataset[key] = xarray.open_dataset(
-                    self.gcm_zarr[key], engine="zarr", decode_times=decode_times_as_cftime
-                )
-            return self.gcm_open_dataset[key]
+            open_datasets = self.gcm_open_dataset
+            zarr_paths = self.gcm_zarr
         elif dataset_type == "crcm":
-            if key not in self.crcm_open_dataset:
-                if len(self.crcm_open_dataset) >= self.max_open_datasets:
-                    oldest_key = next(iter(self.crcm_open_dataset))
-                    self.crcm_open_dataset[oldest_key].close()
-                    del self.crcm_open_dataset[oldest_key]
-                self.crcm_open_dataset[key] = xarray.open_dataset(
-                    self.crcm_zarr[key], engine="zarr", decode_times=decode_times_as_cftime
-                )
-            return self.crcm_open_dataset[key]
+            open_datasets = self.crcm_open_dataset
+            zarr_paths = self.crcm_zarr
         else:
             raise ValueError(f"Unknown dataset type: {dataset_type}")
+
+        if key in open_datasets:
+            open_datasets[key] = open_datasets.pop(key)
+            return open_datasets[key]
+
+        if len(open_datasets) >= self.max_open_datasets:
+            oldest_key = next(iter(open_datasets))
+            open_datasets[oldest_key].close()
+            del open_datasets[oldest_key]
+        open_datasets[key] = xarray.open_dataset(zarr_paths[key], engine="zarr", decode_times=decode_times_as_cftime)
+        return open_datasets[key]
 
     def input_first_block_as_2d_channels(self, xarray_dataset_gcm: xarray.Dataset, gcm_idx: int) -> np.ndarray:
         """
@@ -350,7 +367,6 @@ class CRCMEmulatorDataset(td.Dataset):  # type: ignore[misc]
                     1.0,
                 )
             emission_data[emission_name] = emission_value
-        xarray_dataset_gcm.close()
         xarray_dataset_crcm = self.get_open_dataset("crcm", gcm_str)
         target = np.zeros(0)  # placeholder
         for i, variable_name in enumerate(self.crcm_variables):
@@ -374,7 +390,6 @@ class CRCMEmulatorDataset(td.Dataset):  # type: ignore[misc]
             target[i, :, :] = crcm_data
 
         current_datetime = xarray_dataset_crcm.indexes["time"][crcm_idx]
-        xarray_dataset_crcm.close()
 
         return {
             **input_first_block,
