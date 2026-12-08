@@ -10,6 +10,7 @@ Contributors: Contributors: Francis Charette-Migneault (:user:`fmigneault`), Bla
 
 Changes
 ^^^^^^^
+* Step learning rate schedulers per training step instead of per epoch (replacing ``training.lr_warmup_epochs`` with ``training.lr_warmup_steps``), lower the default CRCM emulator learning rate to ``3e-4`` (based on first ablations), and also logging the learning rate at each training step. (:issue:`241`, :pull:`244`).
 * Update preprocessing path naming conventions from being keyed by experiment-name to model-scenario. (:pull:`#213`)
 * Change Python requirement to ``>=3.12.0``. (:pull:`#212`)
 * Change default Comet ML image format to PNG. (:pull:`#212`)
