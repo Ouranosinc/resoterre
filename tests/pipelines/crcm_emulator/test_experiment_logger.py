@@ -131,7 +131,7 @@ def test_config_to_experiment_parameters_serializes_dict_fields():
     parameters = config_to_experiment_parameters(config, exclude={"logger"})
     assert "logger" not in parameters
     # Nested configurations stay nested, scalar and list fields are unchanged.
-    assert parameters["optimizer"]["lr"] == 0.01
+    assert parameters["optimizer"]["lr"] == 3e-4
     assert parameters["preprocessing"]["gcm"]["variables"] == config.preprocessing.gcm.variables
     # Dictionary-valued fields are logged as a single JSON string.
     surface_variables = parameters["analysis"]["surface_variables"]

@@ -6,10 +6,12 @@ Changelog
 `Unreleased <https://github.com/Ouranosinc/resoterre>`_ (latest)
 ----------------------------------------------------------------
 
-Contributors: Contributors: Francis Charette-Migneault (:user:`fmigneault`), Blaise Gauvin St-Denis (:user:`bstdenis`), Hager Radi (:user:`hager.radi`), Christina Isaicu (:user:`cisaic`)
+Contributors: Francis Charette-Migneault (:user:`fmigneault`), Blaise Gauvin St-Denis (:user:`bstdenis`), Hager Radi (:user:`hager.radi`), Christina Isaicu (:user:`cisaic`), Aldo Zaimi (:user:`aldoz-mila`)
 
 Changes
 ^^^^^^^
+* Update CRCM emulator default configuration values based on the first round of ablations. (:pull:`247`).
+* Step learning rate schedulers per training step instead of per epoch (replacing ``training.lr_warmup_epochs`` with ``training.lr_warmup_steps``), lower the default CRCM emulator learning rate to ``3e-4`` (based on first ablations), and also logging the learning rate at each training step. (:issue:`241`, :pull:`244`).
 * Update preprocessing path naming conventions from being keyed by experiment-name to model-scenario. (:pull:`#213`)
 * Change Python requirement to ``>=3.12.0``. (:pull:`#212`)
 * Change default Comet ML image format to PNG. (:pull:`#212`)
@@ -41,6 +43,9 @@ Changes
 
 Fixes
 ^^^^^
+* Fix Zarr dataset caching in ``CRCMEmulatorDataset`` by avoiding redundant opens in ``__init__``, keeping cached handles open across ``__getitem__`` calls with LRU eviction, and excluding open handles when pickling for spawned ``DataLoader`` workers. (:pull:`246`).
+* Fix hardcoded ``[-1, 1]`` color scale in ``balanced_ml_sample_figure`` by computing per-channel min max bounds and sharing target bounds across target and output subplots, as well as adding colorbars to target/output subplots. (:issue:`239`, :pull:`243`).
+* Fix use of metrics mapping for metrics that cannot be computed per batch. (:pull:`215`).
 * Fix Ruff PEP 695 checks by updating configuration generics and the recursive data loader type alias to Python 3.12 syntax. (:pull:`#212`)
 * Fix transition from historical to ssp periods in GCM and CRCM preprocessing. (:issue:`153`, :pull:`134`).
 * Fix ``vcs:tag`` reference in the notebook and corresponding STAC Item produced from it to refer to the actual Git tags for the repository.
