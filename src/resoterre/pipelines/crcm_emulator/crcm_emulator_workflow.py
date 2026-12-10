@@ -1,6 +1,7 @@
 """Workflow components for the CRCM emulation task."""
 
 import logging
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
@@ -32,7 +33,10 @@ from resoterre.plots.nd_plots import CustomPColorMesh
 logger = logging.getLogger(__name__)
 
 
-def crcm_emulator_parse_config(config: CRCMEmulatorConfig | Path | str) -> CRCMEmulatorConfig:
+def crcm_emulator_parse_config(
+    config: CRCMEmulatorConfig | Path | str,
+    overrides: Sequence[str] | None = None,
+) -> CRCMEmulatorConfig:
     """
     Parse the CRCM emulator configuration from a CRCMEmulatorConfig object or a YAML file.
 
@@ -40,6 +44,8 @@ def crcm_emulator_parse_config(config: CRCMEmulatorConfig | Path | str) -> CRCME
     ----------
     config : CRCMEmulatorConfig | Path | str
         CRCM emulator configuration object or path to a YAML file.
+    overrides : Sequence[str], optional
+        Override expressions of the form ``key.subkey=value`` applied before validation.
 
     Returns
     -------
@@ -54,9 +60,12 @@ def crcm_emulator_parse_config(config: CRCMEmulatorConfig | Path | str) -> CRCME
     from ``data.normalization_stats_scenario`` and the normalization statistics files of ``data``.
     """
     if isinstance(config, CRCMEmulatorConfig):
-        parsed_config = config
+        if overrides:
+            parsed_config = config_from_yaml(CRCMEmulatorConfig, config.model_dump(), overrides=overrides)
+        else:
+            parsed_config = config
     else:
-        parsed_config = config_from_yaml(CRCMEmulatorConfig, config)
+        parsed_config = config_from_yaml(CRCMEmulatorConfig, config, overrides=overrides)
     configure_crcm_variables(
         parsed_config.data.normalization_stats_scenario, parsed_config.data.climate_vars_normalization_stats_file
     )
