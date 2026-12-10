@@ -32,6 +32,7 @@ from resoterre.datasets.crcm.crcm_variables import crcm_variables
 from resoterre.logging_utils import start_root_logger
 from resoterre.pipelines.crcm_emulator import crcm_emulator_training
 from resoterre.pipelines.crcm_emulator.crcm_emulator_zarr import PredictionZarrWriter
+from resoterre.pipelines.crcm_emulator.losses import AsymmetricMAELoss
 from resoterre.pipelines.crcm_emulator.metrics import denormalize_crcm
 
 
@@ -728,6 +729,75 @@ def test_crcm_emulator_unit_only_target_normalization_is_incompatible_with_ssim(
             crcm_emulator_training.CRCMEmulatorTrainingFromConfig(
                 config=_celsius_config(tmp_dir, mode, variable, default={"ssim": 1.0})
             )
+
+
+def test_crcm_emulator_asymmetric_mae_validation_and_training_loss(tmp_path: Path) -> None:
+    gamma_path = tmp_path / "pr_gamma_params.nc"
+    xarray.Dataset(
+        {
+            "alpha": (("rlat", "rlon"), np.full((16, 16), 1.0, dtype=np.float32)),
+            "scale": (("rlat", "rlon"), np.full((16, 16), 5.0, dtype=np.float32)),
+        }
+    ).to_netcdf(gamma_path, engine="h5netcdf")
+
+    # Missing gamma_params_path and no training data in an empty output directory
+    empty_dir = tmp_path / "empty_out"
+    empty_dir.mkdir()
+    with pytest.raises(ValueError, match="gamma_params_path"):
+        crcm_emulator_training.CRCMEmulatorTrainingFromConfig(
+            config=_celsius_config(str(empty_dir), "mm_per_day", "pr", default={"asymmetric_mae": 1.0})
+        )
+    # Auto-loads <paths.output>/pr_gamma_params.nc when gamma_params_path is omitted
+    auto_runner = crcm_emulator_training.CRCMEmulatorTrainingFromConfig(
+        config=_celsius_config(str(tmp_path), "mm_per_day", "pr", default={"asymmetric_mae": 1.0})
+    )
+    assert isinstance(auto_runner.loss_functions["asymmetric_mae"], AsymmetricMAELoss)
+    # Non-pr variable
+    with pytest.raises(ValueError, match="only supported for 'pr'"):
+        crcm_emulator_training.CRCMEmulatorTrainingFromConfig(
+            config=_celsius_config(
+                str(tmp_path), "celsius", "tas", default={"asymmetric_mae": 1.0}, gamma_params_path=gamma_path
+            )
+        )
+    # Incompatible target normalization (min_max instead of mm_per_day)
+    with pytest.raises(ValueError, match="mm_per_day"):
+        crcm_emulator_training.CRCMEmulatorTrainingFromConfig(
+            config=_celsius_config(
+                str(tmp_path), "min_max", "pr", default={"asymmetric_mae": 1.0}, gamma_params_path=gamma_path
+            )
+        )
+
+    # Valid multi-variable setup: tas uses mae, pr uses asymmetric_mae with mm_per_day
+    config = CRCMEmulatorConfig(
+        experiment_name="test",
+        paths=CRCMEmulatorPathsConfig(output=tmp_path),
+        preprocessing=CRCMEmulatorPreprocessingConfig(
+            gcm=CRCMEmulatorSourcePreprocessingConfig(path=tmp_path / "gcm_preprocessing"),
+            crcm=CRCMEmulatorSourcePreprocessingConfig(path=tmp_path / "crcm_preprocessing"),
+        ),
+        data=CRCMEmulatorDataConfig(
+            tile_size=128,
+            coarsen_factor=4,
+            batch_size=4,
+            crcm_variables=["tas", "pr"],
+            target_normalization={"pr": "mm_per_day"},
+        ),
+        loss=CRCMEmulatorLossConfig(
+            default={"mae": 1.0},
+            variables={"pr": {"asymmetric_mae": 1.0}},
+            gamma_params_path=gamma_path,
+        ),
+        model=CRCMEmulatorModelConfig(kernel_size=3, initial_num_of_hidden_channels=8, depth=2, reduction_ratio=None),
+        training=CRCMEmulatorTrainingConfig(device="cpu"),
+    )
+    runner = crcm_emulator_training.CRCMEmulatorTrainingFromConfig(config=config)
+    target = torch.stack([torch.zeros(2, 16, 16), torch.full((2, 16, 16), 20.0)], dim=1)
+    output = torch.stack([torch.ones(2, 16, 16), torch.full((2, 16, 16), 10.0)], dim=1)
+    loss, metrics = runner.training_loss_computation(target, output)
+    assert metrics["tas/mae_loss"].item() == pytest.approx(1.0)
+    assert metrics["pr/asymmetric_mae_loss"].item() > 10.0
+    assert "tas/asymmetric_mae_loss" not in metrics
+    assert loss.item() == pytest.approx((metrics["tas/mae_loss"].item() + metrics["pr/asymmetric_mae_loss"].item()) / 2)
 
 
 def _baseline_runner(
