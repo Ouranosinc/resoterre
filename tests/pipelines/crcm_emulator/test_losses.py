@@ -72,7 +72,7 @@ def test_asymmetric_mae_matches_doury_formula_and_mae_on_dry_or_overestimated_da
     assert abs(output.grad[0, 0, 1, 1].item()) > abs(output.grad[0, 0, 1, 0].item())
 
 
-def test_asymmetric_mae_handles_nan_params_and_netcdf_io(tmp_path: Path):
+def test_asymmetric_mae_handles_nan_params_and_netcdf_io(tmp_path: Path) -> None:
     alpha = np.array([[1.0, np.nan], [2.0, 0.8]], dtype=np.float32)
     scale = np.array([[5.0, np.nan], [4.0, 10.0]], dtype=np.float32)
     nc_path = tmp_path / "gamma_params.nc"
@@ -105,7 +105,7 @@ def test_asymmetric_mae_handles_nan_params_and_netcdf_io(tmp_path: Path):
         AsymmetricMAELoss(alpha=1.0, scale=1.0, wet_day_threshold=-0.5)
 
 
-def test_fit_gamma_params_and_from_dataset(tmp_path: Path):
+def test_fit_gamma_params_and_from_dataset(tmp_path: Path) -> None:
     rng = np.random.default_rng(42)
     wet_series = rng.gamma(shape=1.5, scale=6.0, size=200)
     excess = np.zeros((200, 1, 2), dtype=np.float64)
