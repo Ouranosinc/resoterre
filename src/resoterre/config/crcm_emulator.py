@@ -245,8 +245,6 @@ class CRCMEmulatorConfig(BaseConfig):
         Data loading configuration for training.
     model : CRCMEmulatorModelConfig
         U-Net model configuration.
-    plot : CRCMEmulatorPlotConfig
-        Plotting configuration.
     optimizer : OptimizerConfig
         Optimizer configuration. Default learning rate is 3e-4.
     loss : CRCMEmulatorLossConfig
@@ -255,8 +253,6 @@ class CRCMEmulatorConfig(BaseConfig):
         Training loop configuration.
     inference : CRCMEmulatorInferenceConfig
         Inference configuration.
-    metrics : CRCMEmulatorMetricConfig
-        Shared metric thresholds and annualization settings for all evaluation paths.
     debug : CRCMEmulatorDebugConfig
         Debugging figures configuration.
     analysis : CRCMEmulatorAnalysisConfig

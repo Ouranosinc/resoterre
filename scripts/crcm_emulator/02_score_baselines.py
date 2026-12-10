@@ -13,7 +13,7 @@ metrics, as for the trained model (``04_inference.py``). The results are written
 ``<paths.baselines_out_dirs[interpolation]>/interpolation_baseline_<split>_results.json``. If found, training
 reuses these files (``training.log_interpolation_baseline``) instead of scoring the baseline again. Two-dimensional
 metrics (e.g. ``bias_map``) are saved next to them as ``interpolation_baseline_<split>_diagnostics.nc`` and, for the
-metrics of ``plot.metric_mapping``, as PNG figures.
+metrics with a ``plot`` config, as PNG figures.
 """
 
 import argparse
