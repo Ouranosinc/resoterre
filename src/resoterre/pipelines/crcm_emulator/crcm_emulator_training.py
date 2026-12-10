@@ -29,7 +29,7 @@ from resoterre.pipelines.crcm_emulator.crcm_emulator_workflow import (
 )
 from resoterre.pipelines.crcm_emulator.crcm_emulator_zarr import PredictionZarrWriter
 from resoterre.pipelines.crcm_emulator.experiment_logger import config_to_experiment_parameters
-from resoterre.pipelines.crcm_emulator.losses import AVAILABLE_LOSSES, Loss
+from resoterre.pipelines.crcm_emulator.losses import AVAILABLE_LOSSES, AsymmetricMAELoss, Loss
 from resoterre.pipelines.crcm_emulator.metrics import (
     build_metrics,
     consolidation,
@@ -111,7 +111,7 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
         # Interpolation baseline metrics, computed once, re-logged at each validation (see score_interpolation_baseline)
         self.interpolation_baseline_metrics: dict[str, float] = {}
         self.init_unet()
-        self.loss_functions = {name: loss_class() for name, loss_class in AVAILABLE_LOSSES.items()}
+        self.loss_functions = self.build_loss_functions()
 
     def build_dataset(self, time_periods: list[list[datetime]]) -> CRCMEmulatorDataset:
         """
@@ -247,6 +247,34 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
             )
         self.patience = training_config.early_stopping_patience
 
+    def build_loss_functions(self) -> dict[str, torch.nn.Module]:
+        """
+        Instantiate the loss functions with a positive weight in the configuration.
+
+        Returns
+        -------
+        dict[str, torch.nn.Module]
+            Active loss modules keyed by loss name.
+        """
+        active = {
+            name for weights in self.resolved_loss_weights().values() for name, weight in weights.items() if weight > 0
+        }
+        loss_functions: dict[str, torch.nn.Module] = {}
+        for name in active:
+            if name == "asymmetric_mae":
+                gamma_path = self.config.loss.gamma_params_path
+                if gamma_path is None and self.config.paths.output is not None:
+                    gamma_path = self.config.paths.output / "pr_gamma_params.nc"
+                if gamma_path is not None and gamma_path.is_file():
+                    logger.info("Loading precipitation Gamma parameters from %s", gamma_path)
+                    loss_functions[name] = AsymmetricMAELoss.from_netcdf(gamma_path)
+                else:
+                    logger.info("Fitting precipitation Gamma parameters from the training dataset")
+                    loss_functions[name] = AsymmetricMAELoss.from_dataset(self.dataset, save_path=gamma_path)
+            else:
+                loss_functions[name] = AVAILABLE_LOSSES[name]()
+        return loss_functions
+
     def check_loss_weights(self) -> None:
         """
         Check the variables, names and weights of the loss terms.
@@ -254,7 +282,8 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
         Raises
         ------
         ValueError
-            If a variable or loss name is unknown, or no loss term has a positive weight.
+            If a variable or loss name is unknown, no loss term has a positive weight, or ``asymmetric_mae`` is
+            configured for a variable other than ``pr``.
         """
         variable_weights = self.config.loss.variables or {}
         unknown_variables = set(variable_weights) - set(self.config.data.crcm_variables)
@@ -268,8 +297,12 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
                 raise ValueError(
                     f"Unknown losses {sorted(unknown)} in {location}, available: {sorted(AVAILABLE_LOSSES)}."
                 )
-        if not any(weight > 0 for weights in self.resolved_loss_weights().values() for weight in weights.values()):
+        resolved = self.resolved_loss_weights()
+        if not any(weight > 0 for weights in resolved.values() for weight in weights.values()):
             raise ValueError("At least one loss term must have a positive weight in loss.default or loss.variables.")
+        for variable_name, weights in resolved.items():
+            if weights.get("asymmetric_mae", 0.0) > 0 and variable_name != "pr":
+                raise ValueError(f"The asymmetric_mae loss is only supported for 'pr', not '{variable_name}'.")
 
     def check_target_normalization(self) -> None:
         """
@@ -279,7 +312,8 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
         ------
         ValueError
             If the SSIM loss is used for a variable with a unit-only target normalization (``"celsius"`` or
-            ``"mm_per_day"``), since SSIM assumes targets in [-1, 1].
+            ``"mm_per_day"``), since SSIM assumes targets in [-1, 1], or if ``asymmetric_mae`` is used for ``pr``
+            without the ``"mm_per_day"`` target normalization.
         """
         for variable_name, weights in self.resolved_loss_weights().items():
             mode = self.config.data.target_normalization.get(variable_name)
@@ -287,6 +321,11 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
                 raise ValueError(
                     f"The ssim loss of '{variable_name}' requires targets in [-1, 1], not a '{mode}' target "
                     "normalization."
+                )
+            if weights.get("asymmetric_mae", 0.0) > 0 and mode != "mm_per_day":
+                raise ValueError(
+                    f"The asymmetric_mae loss of '{variable_name}' requires the 'mm_per_day' target normalization, "
+                    f"not '{mode or 'min_max'}'."
                 )
 
     def resolved_loss_weights(self) -> dict[str, dict[str, float]]:

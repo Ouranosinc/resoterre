@@ -123,15 +123,21 @@ class CRCMEmulatorLossConfig(BaseConfig):
     Attributes
     ----------
     default : dict[str, float]
-        Weight of each loss term by name (``"mse"``, ``"mae"`` or ``"ssim"``, see ``AVAILABLE_LOSSES`` in
-        ``resoterre.pipelines.crcm_emulator.losses``) for the variables not listed in ``variables``.
+        Weight of each loss term by name (``"mse"``, ``"mae"``, ``"asymmetric_mae"`` or ``"ssim"``, see
+        ``AVAILABLE_LOSSES`` in ``resoterre.pipelines.crcm_emulator.losses``) for the variables not listed in
+        ``variables``.
     variables : dict[str, dict[str, float]] | None
         Weight of each loss term of specific CRCM variables, as ``{variable: {loss name: weight}}`` (e.g.
-        ``{"pr": {"mae": 2.0}}``), replacing ``default`` for these variables.
+        ``{"pr": {"asymmetric_mae": 1.0}}``), replacing ``default`` for these variables.
+    gamma_params_path : Path | None
+        Path to a NetCDF file containing 2D ``alpha`` and ``scale`` Gamma parameter maps for ``asymmetric_mae``.
+        If omitted or not yet created, the parameters are fitted from the training dataset and saved to
+        ``gamma_params_path`` (or ``<paths.output>/pr_gamma_params.nc``) for reuse.
     """
 
     default: dict[str, Annotated[float, Field(ge=0)]] = Field(default_factory=lambda: {"mae": 1.0})
     variables: dict[str, dict[str, Annotated[float, Field(ge=0)]]] | None = None
+    gamma_params_path: Path | None = None
 
 
 class CRCMEmulatorTrainingConfig(BaseConfig):
