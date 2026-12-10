@@ -1,5 +1,6 @@
 from typing import Literal
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 import torch
@@ -9,9 +10,11 @@ from scipy.stats import wasserstein_distance
 from resoterre.config import BasePlotConfig
 from resoterre.config.metrics import (
     BaseMetricConfig,
+    BiasMapConfig,
     CCCConfig,
     MeanBiasConfig,
     RMSEConfig,
+    TemporalPowerSpectrumConfig,
     TemporalQuantileBiasConfig,
 )
 from resoterre.config.metrics_climate import DaysAboveThresholdConfig, DaysAboveThresholdMapConfig
@@ -23,6 +26,7 @@ from resoterre.datasets.crcm.crcm_variables import (
 )
 from resoterre.ml.data_loader_utils import inverse_normalize
 from resoterre.pipelines.crcm_emulator import metrics
+from resoterre.plots.utils import figure_dispatcher
 
 
 def test_custom_metric():
@@ -516,3 +520,102 @@ def test_check_target_normalization_validates_variable_and_units():
         check_target_normalization({"xyz": "celsius"})
     with pytest.raises(ValueError, match="Unknown target normalization"):
         check_target_normalization({"tas": "bad"})
+
+
+def test_temporal_power_spectrum_end_to_end():
+    nb_of_days = 60
+    days = torch.arange(nb_of_days, dtype=torch.float32)
+    target_series = 280.0 + torch.sin(2 * torch.pi * days / 20.0)
+    output_series = 280.0 + torch.sin(2 * torch.pi * days / 10.0)
+    target = target_series[:, None, None, None].expand(nb_of_days, 1, 16, 16).clone()
+    output = output_series[:, None, None, None].expand(nb_of_days, 1, 16, 16).clone()
+
+    config = TemporalPowerSpectrumConfig(stride=4, plot=BasePlotConfig(figure_type="power_spectrum"))
+    key = config.unique_string("tas")
+    metric = metrics.build_metrics([config])[config.to_key()]
+    configs = {key: config}
+    running: dict[str, metrics.ReducerState] = {}
+    start = 0
+    for batch_size in (25, 25, 10):
+        stop = start + batch_size
+        batch_metrics = metrics.per_variable_metrics(config, metric(target[start:stop], output[start:stop]), ["tas"])
+        metrics.running_consolidation(running, batch_metrics, configs, batch_size=batch_size)
+        start = stop
+    spectrum = metrics.consolidation(running, configs)[key]
+
+    assert isinstance(spectrum, torch.Tensor)
+    assert spectrum.shape == (nb_of_days // 2, 3)
+    frequency = spectrum[:, 0]
+    target_peak = frequency[spectrum[:, 1].argmax()].item()
+    output_peak = frequency[spectrum[:, 2].argmax()].item()
+    assert target_peak == pytest.approx(1 / 20)
+    assert output_peak == pytest.approx(1 / 10)
+
+    figure = figure_dispatcher(figure_type="power_spectrum", data=spectrum.numpy(), title=key)
+    assert len(figure.axes[0].get_lines()) == 2
+    plt.close(figure)
+
+
+def test_unique_string_joins_tuples():
+    config = BaseMetricConfig.model_validate(
+        {"name": "temporal_power_spectrum", "box_start": [250, 250], "box_end": [329, 329], "stride": 4}
+    )
+    assert isinstance(config, TemporalPowerSpectrumConfig)
+    assert config.box_start == (250, 250)
+    unique_string = config.unique_string("tas")
+    assert unique_string == "tas/temporal_power_spectrum_box_start_250_250_box_end_329_329_stride_4"
+    assert TemporalPowerSpectrumConfig().unique_string() == "temporal_power_spectrum_box_start_0_0_stride_8"
+
+
+def test_result_kind():
+    assert BiasMapConfig.result_kind == "map"
+    assert TemporalPowerSpectrumConfig.result_kind == "curves"
+    assert "result_kind" not in TemporalPowerSpectrumConfig().model_dump()
+
+
+@pytest.mark.parametrize(  # type: ignore[untyped-decorator]
+    ("box_start", "box_end", "stride", "expected_pixels"),
+    [
+        ((3, 5), (3, 5), 8, [(3, 5)]),
+        ((2, 2), (5, 5), 2, [(2, 2), (2, 4), (4, 2), (4, 4)]),
+        ((0, 0), None, 4, [(0, 0), (0, 4), (4, 0), (4, 4)]),
+    ],
+)
+def test_temporal_power_spectrum_box_selection(
+    box_start: tuple[int, int],
+    box_end: tuple[int, int] | None,
+    stride: int,
+    expected_pixels: list[tuple[int, int]],
+) -> None:
+    # Pixel (i, j) holds the value 10 * i + j, the prediction is its negative.
+    rows = torch.arange(8, dtype=torch.float32)[:, None]
+    columns = torch.arange(8, dtype=torch.float32)[None, :]
+    image = 10 * rows + columns
+    target = image.expand(3, 2, 8, 8).clone()
+    output = -target
+    metric = metrics.TemporalPowerSpectrum(box_start=box_start, box_end=box_end, stride=stride)
+
+    series = metric(target, output)
+
+    expected_values = torch.tensor([10.0 * i + j for i, j in expected_pixels])
+    assert series.shape == (2, 3, len(expected_pixels), 2)
+    torch.testing.assert_close(series[1, 0, :, 0], expected_values)
+    torch.testing.assert_close(series[1, 0, :, 1], -expected_values)
+
+
+def test_power_spectrum_reducer_uneven_batches_match_one_batch() -> None:
+    generator = torch.Generator().manual_seed(0)
+    series = torch.randn(37, 5, 2, generator=generator)
+    reducer = metrics.PowerSpectrumReducer()
+
+    state = None
+    for chunk in series.split([10, 20, 7]):
+        state = reducer.accumulate(state, chunk, batch_size=chunk.shape[0])
+    assert state is not None
+    spectrum = reducer.finalize(state)
+
+    one_batch_state = reducer.accumulate(None, series, batch_size=37)
+    torch.testing.assert_close(spectrum, reducer.finalize(one_batch_state))
+    torch.testing.assert_close(spectrum, metrics.mean_power_spectrum(series=series))
+    assert spectrum.shape == (18, 3)
+    torch.testing.assert_close(spectrum[:, 0], torch.arange(1, 19, dtype=torch.float32) / 37)

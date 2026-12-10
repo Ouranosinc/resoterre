@@ -16,6 +16,7 @@ from resoterre.config.metrics import (
     CCCConfig,
     MeanBiasConfig,
     RMSEConfig,
+    TemporalPowerSpectrumConfig,
     WassersteinDistanceConfig,
 )
 from resoterre.pipelines.crcm_emulator.crcm_emulator_training import CRCMEmulatorTrainingFromConfig
@@ -151,6 +152,12 @@ def test_crcm_emulator_nested_config_from_yaml():
             )
         ),
         MeanBiasConfig(),
+        TemporalPowerSpectrumConfig(
+            box_start=(250, 250),
+            box_end=(329, 329),
+            stride=4,
+            plot=BasePlotConfig(figure_type="power_spectrum"),
+        ),
     ]
     assert config.inference.evaluation_metrics == [
         RMSEConfig(),
@@ -163,6 +170,12 @@ def test_crcm_emulator_nested_config_from_yaml():
             )
         ),
         MeanBiasConfig(),
+        TemporalPowerSpectrumConfig(
+            box_start=(250, 250),
+            box_end=(329, 329),
+            stride=4,
+            plot=BasePlotConfig(figure_type="power_spectrum"),
+        ),
     ]
     assert config.training.device == "cuda"
     assert config.analysis.windows[1] == (datetime(2015, 1, 1), datetime(2100, 12, 31), "ssp245")

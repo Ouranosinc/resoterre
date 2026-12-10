@@ -231,6 +231,41 @@ def nd_save_plot(
     plt.close(fig)
 
 
+# Default labels of the power columns, in column order. A curve beyond the list would raise, so add a label with each
+# new curve.
+SPECTRUM_LABELS = ["target (CRCM)", "prediction", "GCM"]
+
+
+def power_spectrum_plot(plot_data: np.ndarray, title: str, labels: list[str] | None = None) -> plt.Figure:
+    """
+    Plot power spectra on log-log axes, one line per curve.
+
+    Parameters
+    ----------
+    plot_data : np.ndarray
+        Array of shape (frequencies, 1 + curves): the frequency in cycles/day, then one power column per curve.
+    title : str
+        The title for the plot.
+    labels : list[str], optional
+        Label of each power column, in column order. Default is ``SPECTRUM_LABELS``.
+
+    Returns
+    -------
+    plt.Figure
+        The Matplotlib Figure containing the plot.
+    """
+    if labels is None:
+        labels = SPECTRUM_LABELS
+    figure, ax = plt.subplots()
+    frequency = plot_data[:, 0]
+    nb_of_curves = plot_data.shape[1] - 1
+    for curve in range(nb_of_curves):
+        ax.loglog(frequency, plot_data[:, curve + 1], label=labels[curve])
+    ax.set(title=title, xlabel="frequency [cycles/day]", ylabel="power")
+    ax.legend()
+    return figure
+
+
 class NDPlot:
     """
     Shortcut for plotting n-dimensional data with predefined settings.

@@ -172,6 +172,16 @@ training:
     - {name: wasserstein_distance}
     - {name: bias_map, plot: *default_plot}
     - {name: mean_bias}
+    # Temporal power spectrum of target and prediction over a box of pixels (indices on the 576 x 576 grid, both ends
+    # included; box_end: null goes to the image edge). Every stride-th pixel of the box is kept, in both directions.
+    # Memory: pixels x days x 8 bytes on the device until the end of each period. This box is 400 pixels, about 18 MB;
+    # the whole image needs stride >= 8 (about 230 MB at stride 8).
+    - &temporal_power_spectrum
+      name: temporal_power_spectrum
+      box_start: [ 250, 250 ]
+      box_end: [ 329, 329 ]
+      stride: 4
+      plot: {figure_type: power_spectrum}
   log_interpolation_baseline: false # score the precomputed interpolation baseline and log it to Comet ML
 
 inference:
@@ -181,6 +191,7 @@ inference:
     - {name: wasserstein_distance}
     - {name: bias_map, plot: *default_plot}
     - {name: mean_bias}
+    - *temporal_power_spectrum
 
 debug:
   crcm_figures:

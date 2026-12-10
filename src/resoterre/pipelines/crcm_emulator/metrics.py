@@ -568,6 +568,85 @@ class TDigestReducer(TDigestMapReducer):
         return quantile_bias
 
 
+def mean_power_spectrum(series: torch.Tensor) -> torch.Tensor:
+    """
+    Compute the temporal power spectrum of each pixel, then average the power over the pixels.
+
+    Parameters
+    ----------
+    series : torch.Tensor
+        Daily series of shape (time, pixels, curves), in time order.
+
+    Returns
+    -------
+    torch.Tensor
+        Tensor of shape (time // 2, 1 + curves): the frequency in cycles/day, then the mean power of each curve.
+        The zero frequency is dropped.
+
+    Notes
+    -----
+    Power is averaged, not the complex FFT, because averaging complex values cancels the phases.
+    """
+    anomaly = series - series.mean(dim=0)
+    power = torch.fft.rfft(anomaly, dim=0).abs().square()
+    mean_power = power.nanmean(dim=1)
+    frequency = torch.fft.rfftfreq(series.shape[0], d=1.0, device=series.device)
+    spectrum = torch.cat([frequency[:, None], mean_power], dim=1)
+    # Row 0 is the zero frequency, which is zero once the mean is removed.
+    return spectrum[1:]
+
+
+class PowerSpectrumReducer:
+    """Keep the batches of a daily series, then compute its temporal power spectrum at the end."""
+
+    def accumulate(self, state: ReducerState | None, batch_value: torch.Tensor, batch_size: int) -> ReducerState:
+        """
+        Append a batch to the kept series.
+
+        Parameters
+        ----------
+        state : ReducerState or None
+            List of the batches kept so far and a placeholder weight, or ``None`` for the first batch.
+        batch_value : torch.Tensor
+            Series of the batch, of shape (batch, pixels, curves).
+        batch_size : int
+            Number of samples in the batch; not used by this reducer.
+
+        Returns
+        -------
+        ReducerState
+            List of the batches kept so far and a placeholder weight.
+
+        Notes
+        -----
+        Batches must arrive in time order, which holds for the validation and test loaders (``shuffle=False``).
+        They are joined once in ``finalize`` rather than at every batch, to avoid re-copying the series.
+        """
+        chunks = []
+        if state is not None:
+            chunks = state[0]
+        chunks.append(batch_value)
+        return chunks, 1.0
+
+    def finalize(self, state: ReducerState) -> torch.Tensor:
+        """
+        Join the batches and compute the mean power spectrum.
+
+        Parameters
+        ----------
+        state : ReducerState
+            List of the kept batches and a placeholder weight.
+
+        Returns
+        -------
+        torch.Tensor
+            Spectrum of shape (time // 2, 1 + curves), see ``mean_power_spectrum``.
+        """
+        # Float32 because torch.fft does not support half precision on every device.
+        series = torch.cat(state[0]).float()
+        return mean_power_spectrum(series=series)
+
+
 BATCH_MEAN_REDUCER = BatchMeanReducer()
 SAMPLE_MEAN_REDUCER = SampleMeanReducer()
 
@@ -1033,6 +1112,58 @@ class WassersteinDistance(Metric):
         return (sorted_output - sorted_target).abs().mean(dim=(0, 2))
 
 
+class TemporalPowerSpectrum(Metric):
+    """
+    Temporal power spectrum of the target and of the output over a box of pixels.
+
+    Parameters
+    ----------
+    box_start : tuple[int, int]
+        Pixel indices (i, j) of the first pixel of the box, included.
+    box_end : tuple[int, int], optional
+        Pixel indices (i, j) of the last pixel of the box, included. Default is up to the image edge.
+    stride : int
+        Keep every stride-th pixel of the box, in both directions.
+
+    Notes
+    -----
+    Each call returns the series of the batch; the reducer joins them and computes the spectrum at the end.
+    """
+
+    name = "temporal_power_spectrum"
+    reducer = PowerSpectrumReducer()
+
+    def __init__(self, box_start: tuple[int, int] = (0, 0), box_end: tuple[int, int] | None = None, stride: int = 8):
+        i_stop = None
+        j_stop = None
+        if box_end is not None:
+            i_stop = box_end[0] + 1
+            j_stop = box_end[1] + 1
+        self.i_slice = slice(box_start[0], i_stop, stride)
+        self.j_slice = slice(box_start[1], j_stop, stride)
+
+    def __call__(self, target_data: torch.Tensor, output: torch.Tensor) -> torch.Tensor:
+        """
+        Cut the box out of the batch.
+
+        Parameters
+        ----------
+        target_data : torch.Tensor
+            The ground truth data, of shape (batch, variables, rlat, rlon).
+        output : torch.Tensor
+            The model output data, same shape as ``target_data``.
+
+        Returns
+        -------
+        torch.Tensor
+            Series of shape (variables, batch, pixels, 2), the last axis being target then output.
+        """
+        both = torch.stack([target_data, output], dim=-1)
+        box = both[:, :, self.i_slice, self.j_slice]
+        series = box.flatten(start_dim=2, end_dim=3)
+        return series.transpose(0, 1)
+
+
 # Metrics that can be selected by name in ``training.validation_metrics`` and ``inference.evaluation_metrics``.
 AVAILABLE_METRICS: dict[str, type[Metric]] = {
     "min": MinMetric,
@@ -1048,6 +1179,7 @@ AVAILABLE_METRICS: dict[str, type[Metric]] = {
     DaysAboveThresholdMap.name: DaysAboveThresholdMap,
     TemporalQuantileBias.name: TemporalQuantileBias,
     TemporalQuantileBiasMap.name: TemporalQuantileBiasMap,
+    TemporalPowerSpectrum.name: TemporalPowerSpectrum,
 }
 
 

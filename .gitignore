@@ -230,3 +230,7 @@ outputs/
 workflow/
 
 spec/
+
+CLAUDE.md
+OVERVIEW*.html
+.claude/

@@ -3,12 +3,14 @@ import torch
 import xarray
 
 from resoterre.config import BasePlotConfig
-from resoterre.config.metrics import BiasMapConfig
+from resoterre.config.metrics import BiasMapConfig, TemporalPowerSpectrumConfig
+from resoterre.pipelines.crcm_emulator import diagnostics_output
 from resoterre.pipelines.crcm_emulator.diagnostics_output import (
     diagnostic_title,
     save_diagnostics,
     variable_units,
 )
+from resoterre.plots.utils import figure_dispatcher
 
 
 bias_map_config = BiasMapConfig(plot=BasePlotConfig(figure_type="nd_plot", figure_kwargs={"reverse_i": True}))
@@ -18,6 +20,10 @@ MAPPING = {
     "tas/bias_map_historical": bias_map_config,
     "tas/bias_map_future": bias_map_config,
 }
+spectrum_config = TemporalPowerSpectrumConfig(plot=BasePlotConfig(figure_type="power_spectrum"))
+SPECTRUM_NAME = f"{spectrum_config.unique_string('tas')}_historical"
+# Frequency column, then target and prediction power, which must stay positive on log axes.
+SPECTRUM = torch.column_stack([torch.arange(1, 31) / 60, torch.rand(30, 2) + 0.1])
 
 
 def test_save_diagnostics(tmp_path):
@@ -53,3 +59,45 @@ def test_save_diagnostics_without_maps(tmp_path):
 def test_diagnostic_title():
     assert diagnostic_title("tas/bias_map_historical") == "tas/bias_map_historical [K]"
     assert diagnostic_title("unknown_variable/bias_map") == "unknown_variable/bias_map"
+
+
+def test_save_diagnostics_spectrum_is_a_figure_not_a_map(tmp_path):
+    bias = torch.arange(12, dtype=torch.float32).reshape(3, 4)
+    results = {"tas/bias_map_historical": bias, SPECTRUM_NAME: SPECTRUM}
+    mapping = {**MAPPING, SPECTRUM_NAME: spectrum_config}
+    paths = save_diagnostics(results, tmp_path, "exp_validation", mapping)
+
+    assert sorted(path.name for path in paths) == [
+        "exp_validation_diagnostics.nc",
+        "exp_validation_tas_bias_map_historical.png",
+        f"exp_validation_tas_{SPECTRUM_NAME.split('/')[1]}.png",
+    ]
+    with xarray.open_dataset(tmp_path / "exp_validation_diagnostics.nc", engine="h5netcdf") as dataset:
+        assert set(dataset.data_vars) == {"tas_bias_map_historical"}
+
+
+def test_save_diagnostics_only_spectrum(tmp_path):
+    paths = save_diagnostics({SPECTRUM_NAME: SPECTRUM}, tmp_path, "exp", {SPECTRUM_NAME: spectrum_config})
+
+    assert [path.name for path in paths] == [f"exp_tas_{SPECTRUM_NAME.split('/')[1]}.png"]
+    assert not (tmp_path / "exp_diagnostics.nc").exists()
+
+
+def test_save_diagnostics_curve_labels_reach_spectrum_figures_only(tmp_path, monkeypatch):
+    legends = {}
+
+    def record_legend(**kwargs):
+        figure = figure_dispatcher(**kwargs)
+        legends[kwargs["title"]] = [line.get_label() for line in figure.axes[0].get_lines()]
+        return figure
+
+    monkeypatch.setattr(diagnostics_output, "figure_dispatcher", record_legend)
+    bias = torch.arange(12, dtype=torch.float32).reshape(3, 4)
+    results = {"tas/bias_map_historical": bias, SPECTRUM_NAME: SPECTRUM}
+    mapping = {**MAPPING, SPECTRUM_NAME: spectrum_config}
+    labels = ["target (CRCM)", "interpolation baseline"]
+
+    save_diagnostics(results, tmp_path, "baseline", mapping, curve_labels=labels)
+
+    assert legends[diagnostic_title(SPECTRUM_NAME)] == labels
+    assert diagnostic_title("tas/bias_map_historical") in legends

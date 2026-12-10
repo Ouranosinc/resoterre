@@ -27,6 +27,10 @@ from resoterre.pipelines.crcm_emulator.crcm_emulator_workflow import (
 from resoterre.pipelines.crcm_emulator.diagnostics_output import save_diagnostics
 
 
+# The baseline is scored like the model, so its curve takes the place of the prediction in the curve figures.
+BASELINE_CURVE_LABELS = ["target (CRCM)", "interpolation baseline"]
+
+
 def main(config_path: Path, test: bool = False) -> None:
     """
     Evaluate the precomputed baselines for the CRCM emulator against the preprocessed CRCM Zarr data.
@@ -52,7 +56,13 @@ def main(config_path: Path, test: bool = False) -> None:
         for name, value in single_valued_results(results).items():
             print(f"{name}: {value}")
         print(f"Saved baseline {split} results to {output_path}")
-        for path in save_diagnostics(results, output_path.parent, f"interpolation_baseline_{split}", metric_mapping):
+        for path in save_diagnostics(
+            results,
+            output_path.parent,
+            f"interpolation_baseline_{split}",
+            metric_mapping,
+            curve_labels=BASELINE_CURVE_LABELS,
+        ):
             print(f"Saved baseline {split} diagnostic to {path}")
 
 
