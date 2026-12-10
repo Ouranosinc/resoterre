@@ -100,7 +100,7 @@ def test_crcm_emulator_training():
         assert "LastVal loss" in results
         assert "LastVal loss_val" in results
         assert results["BestVal loss_val"] == results["LastVal loss_val"]  # a single epoch is the best epoch
-        assert "LastVal mse_loss_val" in results
+        assert "LastVal mae_loss_val" in results
         assert not list(Path(config.paths.output).glob("training_visualization_*.png"))
 
 
@@ -231,11 +231,11 @@ def test_crcm_emulator_training_figures_logged_to_comet_only():
         runner = crcm_emulator_training.CRCMEmulatorTrainingFromConfig(config=config)
         runner.experiment_logger.experiment = MagicMock()
         data = torch.zeros(1, 2, 8, 8)
-        for iteration in (9, 10, 11, 20):
+        for iteration in (99, 100, 101, 200):
             runner.total_iterations = iteration
             runner.output_training_figures(data, data, data)
         steps = [call.kwargs["step"] for call in runner.experiment_logger.experiment.log_figure.call_args_list]
-        assert steps == [10, 20]
+        assert steps == [100, 200]
         assert not list(Path(tmp_dir).glob("*.png"))
 
 
@@ -310,9 +310,9 @@ def test_crcm_emulator_test_evaluation_reports_test_metrics():
         for metric_configs, expected in (
             (
                 [MeanBiasConfig(variables=["tas", "pr"])],
-                {"loss", "mse_loss", "tas/mse_loss", "pr/mse_loss", "tas/mean_bias", "pr/mean_bias"},
+                {"loss", "mae_loss", "tas/mae_loss", "pr/mae_loss", "tas/mean_bias", "pr/mean_bias"},
             ),
-            ([], {"loss", "mse_loss", "tas/mse_loss", "pr/mse_loss"}),
+            ([], {"loss", "mae_loss", "tas/mae_loss", "pr/mae_loss"}),
         ):
             runner = make_runner(config.training)
             runner.config = runner.config.model_copy(
@@ -342,7 +342,7 @@ def test_crcm_emulator_training_lr_scheduler_and_early_stopping(monkeypatch):
             ),
             optimizer=OptimizerConfig(lr=1e-3),
             training=CRCMEmulatorTrainingConfig(
-                nb_of_epochs=4, device="cpu", lr_scheduler=True, lr_warmup_epochs=1, early_stopping_patience=1
+                nb_of_epochs=4, device="cpu", lr_scheduler=True, lr_warmup_steps=1, early_stopping_patience=1
             ),
         )
         runner = crcm_emulator_training.CRCMEmulatorTrainingFromConfig(config=config)
@@ -358,6 +358,7 @@ def test_crcm_emulator_training_lr_scheduler_and_early_stopping(monkeypatch):
         runner.validation_data_loaders = {"val": td.DataLoader(validation_dataset, 4, shuffle=False)}
         runner.validation_data_loader = runner.validation_data_loaders["val"]
         runner.init_unet()
+        runner.experiment_logger.experiment = MagicMock()
         assert runner.patience == 1
         assert set(runner.lr_schedulers) == {"UNet"}
         optimizer = runner.optimizers["UNet"]
@@ -367,7 +368,14 @@ def test_crcm_emulator_training_lr_scheduler_and_early_stopping(monkeypatch):
         runner.training_loop()
         assert runner.early_stopping_triggered
         assert runner.epoch_counter == 1  # stopped long before nb_of_epochs
-        assert optimizer.param_groups[0]["lr"] == pytest.approx(1e-3)  # warm-up completed after one epoch
+        # 2 steps in epoch 1: step 1 at warm-up start, step 2 at peak lr, then cosine decay has begun
+        logged_lrs = [
+            call.args[0]["training_learning_rate"]
+            for call in runner.experiment_logger.experiment.log_metrics.call_args_list
+            if "training_learning_rate" in call.args[0]
+        ]
+        assert logged_lrs == pytest.approx([1e-3 * 1e-3, 1e-3])
+        assert optimizer.param_groups[0]["lr"] < 1e-3
 
 
 def test_crcm_emulator_training_shuffling_depends_on_seed_and_epoch_only():
@@ -417,26 +425,26 @@ def _two_variable_runner(tmp_dir: str, loss: CRCMEmulatorLossConfig) -> Any:
 
 def test_crcm_emulator_loss_is_the_weighted_sum_over_variables_and_terms():
     target = torch.zeros(2, 2, 16, 16)
-    output = torch.stack([torch.ones(2, 16, 16), 3 * torch.ones(2, 16, 16)], dim=1)  # squared errors: tas 1, pr 9
+    output = torch.stack([torch.ones(2, 16, 16), 3 * torch.ones(2, 16, 16)], dim=1)  # absolute errors: tas 1, pr 3
     with tempfile.TemporaryDirectory() as tmp_dir:
         default = _two_variable_runner(tmp_dir, CRCMEmulatorLossConfig())
         loss, metrics = default.training_loss_computation(target, output)
-        assert loss.item() == pytest.approx(5.0)
-        assert metrics["tas/mse_loss"].item() == pytest.approx(1.0)
-        assert metrics["pr/mse_loss"].item() == pytest.approx(9.0)
-        assert metrics["mse_loss"].item() == pytest.approx(loss.item())
+        assert loss.item() == pytest.approx(2.0)
+        assert metrics["tas/mae_loss"].item() == pytest.approx(1.0)
+        assert metrics["pr/mae_loss"].item() == pytest.approx(3.0)
+        assert metrics["mae_loss"].item() == pytest.approx(loss.item())
 
         # a larger weight makes a variable count more
-        weighted = _two_variable_runner(tmp_dir, CRCMEmulatorLossConfig(variables={"pr": {"mse": 3.0}}))
+        weighted = _two_variable_runner(tmp_dir, CRCMEmulatorLossConfig(variables={"pr": {"mae": 3.0}}))
         loss, metrics = weighted.training_loss_computation(target, output)
-        assert loss.item() == pytest.approx((1 * 1 + 3 * 9) / 4)
-        assert metrics["pr/mse_loss"].item() == pytest.approx(9.0)
+        assert loss.item() == pytest.approx((1 * 1 + 3 * 3) / 4)
+        assert metrics["pr/mae_loss"].item() == pytest.approx(3.0)
 
         # a variable whose weights are all 0 is left out
-        excluded = _two_variable_runner(tmp_dir, CRCMEmulatorLossConfig(variables={"tas": {"mse": 0.0}}))
+        excluded = _two_variable_runner(tmp_dir, CRCMEmulatorLossConfig(variables={"tas": {"mae": 0.0}}))
         loss, metrics = excluded.training_loss_computation(target, output)
-        assert loss.item() == pytest.approx(9.0)
-        assert "tas/mse_loss" not in metrics
+        assert loss.item() == pytest.approx(3.0)
+        assert "tas/mae_loss" not in metrics
 
         # only the ratios between weights matter
         scaled = _two_variable_runner(
@@ -449,12 +457,12 @@ def test_crcm_emulator_variables_use_a_different_loss_per_variable():
     output = torch.zeros(2, 2, 16, 16)
     target = torch.stack([torch.full((2, 16, 16), 2.0), torch.full((2, 16, 16), 3.0)], dim=1)
     with tempfile.TemporaryDirectory() as tmp_dir:
-        runner = _two_variable_runner(tmp_dir, CRCMEmulatorLossConfig(variables={"pr": {"mae": 1.0}}))
+        runner = _two_variable_runner(tmp_dir, CRCMEmulatorLossConfig(variables={"pr": {"mse": 1.0}}))
         loss, metrics = runner.training_loss_computation(output, target)
-        assert loss.item() == pytest.approx((4.0 + 3.0) / 2)  # tas uses default (mse), pr uses mae, equal weights
-        assert metrics["tas/mse_loss"].item() == pytest.approx(4.0)
-        assert metrics["pr/mae_loss"].item() == pytest.approx(3.0)
-        assert "pr/mse_loss" not in metrics
+        assert loss.item() == pytest.approx((2.0 + 9.0) / 2)  # tas uses default (mae), pr uses mse, equal weights
+        assert metrics["tas/mae_loss"].item() == pytest.approx(2.0)
+        assert metrics["pr/mse_loss"].item() == pytest.approx(9.0)
+        assert "pr/mae_loss" not in metrics
         assert metrics["mse_loss"].item() + metrics["mae_loss"].item() == pytest.approx(loss.item())
 
 
@@ -640,7 +648,7 @@ def test_crcm_emulator_metrics_use_denormalized_data_but_losses_do_not():
         assert tas.normalize_min is not None and tas.normalize_max is not None
         assert seen["target"].min() >= tas.normalize_min
         assert seen["target"].max() <= tas.normalize_max
-        assert set(runner.running_validation_metrics) >= {"tas/record", "mse_loss"}
+        assert set(runner.running_validation_metrics) >= {"tas/record", "mae_loss"}
 
 
 def test_crcm_emulator_custom_emission_names_set_linear_inputs():

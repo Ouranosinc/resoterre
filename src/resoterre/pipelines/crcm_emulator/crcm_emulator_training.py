@@ -240,10 +240,11 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
             self.models["UNet"].parameters(), self.config.optimizer
         )
         training_config = self.config.training
-        if training_config.lr_scheduler:
+        if training_config.lr_scheduler and self.train_data_loader is not None:
+            total_steps = training_config.nb_of_epochs * len(self.train_data_loader)
             self.setup_lr_schedulers(
-                total_epochs=training_config.nb_of_epochs,
-                warmup_epochs=training_config.lr_warmup_epochs,
+                total_steps=total_steps,
+                warmup_steps=training_config.lr_warmup_steps,
                 eta_min=training_config.lr_min,
             )
         self.patience = training_config.early_stopping_patience

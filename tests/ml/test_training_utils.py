@@ -40,8 +40,8 @@ def test_nn_training_init():
 
 def test_nn_training_setup_lr_schedulers():
     lr = 0.01
-    total_epochs = 100
-    warmup_epochs = 3
+    total_steps = 100
+    warmup_steps = 3
 
     class CustomTraining(training_utils.NNTraining):
         def __init__(self) -> None:
@@ -59,9 +59,9 @@ def test_nn_training_setup_lr_schedulers():
             pass
 
     nn_training = CustomTraining()
-    nn_training.setup_lr_schedulers(total_epochs=total_epochs, warmup_epochs=warmup_epochs)
+    nn_training.setup_lr_schedulers(total_steps=total_steps, warmup_steps=warmup_steps)
     lrs = []
-    for _ in range(total_epochs):
+    for _ in range(total_steps):
         lrs.append(nn_training.lr_schedulers["LinearReLU"].get_last_lr()[0])
         nn_training.lr_schedulers["LinearReLU"].step()
     assert lrs[0] == pytest.approx(1e-05)
@@ -351,7 +351,7 @@ def test_nn_training_call_cpu():
             )
             self.models["Linear"] = LinearReLU(input_size=2, output_size=2, hidden_sizes=[4, 2])
             self.optimizers["Linear"] = torch.optim.Adam(self.models["Linear"].parameters(), lr=0.001)
-            self.setup_lr_schedulers(total_epochs=100, warmup_epochs=3)
+            self.setup_lr_schedulers(total_steps=800, warmup_steps=3)
             self.loss_functions = {"MSE": torch.nn.MSELoss()}
             self.patience = 3
             self.training_device = "cpu"
@@ -452,7 +452,7 @@ def test_nn_training_call_gpu():
             )
             self.models["Linear"] = LinearReLU(input_size=2, output_size=2, hidden_sizes=[4, 2])
             self.optimizers["Linear"] = torch.optim.Adam(self.models["Linear"].parameters(), lr=0.001)
-            self.setup_lr_schedulers(total_epochs=100, warmup_epochs=3)
+            self.setup_lr_schedulers(total_steps=800, warmup_steps=3)
             self.loss_functions = {"MSE": torch.nn.MSELoss()}
             self.patience = 3
             self.training_device = "cuda"
