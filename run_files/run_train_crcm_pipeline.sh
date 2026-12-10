@@ -11,18 +11,18 @@
 #SBATCH --requeue
 #SBATCH --signal=B:TERM@300
 
-# Usage (from the repository root): sbatch run_files/run_train.sh <config_file.yaml>
+# Usage (from the repository root): sbatch run_files/run_train_crcm_pipeline.sh <config_file.yaml>
 
 set -euo pipefail
 
-CONFIG_FILE=${1:?Usage: sbatch run_files/run_train.sh <config_file.yaml>}
+CONFIG_FILE=${1:?Usage: sbatch run_files/run_train_crcm_pipeline.sh <config_file.yaml>}
 
 cd "${SLURM_SUBMIT_DIR:-$(pwd)}"
 mkdir -p logs
-source .venv/bin/activate
-export PYTHONUNBUFFERED=1
+# Node-local venv built fresh from the lockfile on each run (see run_setup.sh); sets CONFIG to the absolute config path.
+source run_files/run_setup.sh "$CONFIG_FILE" "$PWD"
 
-NEEDS_COMET_KEY=$(python - "$CONFIG_FILE" <<'PY'
+NEEDS_COMET_KEY=$(python - "$CONFIG" <<'PY'
 import sys
 from pathlib import Path
 
@@ -42,6 +42,6 @@ if [[ "$NEEDS_COMET_KEY" == "true" && -z "${COMET_API_KEY:-}" ]]; then
     exit 1
 fi
 
-srun python scripts/crcm_emulator/03_train.py --config "$CONFIG_FILE"
+srun python scripts/crcm_emulator/03_train.py --config "$CONFIG"
 
-srun python scripts/crcm_emulator/04_inference.py --config "$CONFIG_FILE" --checkpoint best
+srun python scripts/crcm_emulator/04_inference.py --config "$CONFIG" --checkpoint best
