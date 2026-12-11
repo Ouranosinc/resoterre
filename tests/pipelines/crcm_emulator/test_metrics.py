@@ -552,7 +552,7 @@ def test_temporal_power_spectrum_end_to_end():
     assert output_peak == pytest.approx(1 / 10)
 
     figure = figure_dispatcher(figure_type="power_spectrum", data=spectrum.numpy(), title=key)
-    assert len(figure.axes[0].get_lines()) == 2
+    assert len(figure.axes[0].get_legend().get_texts()) == 2
     plt.close(figure)
 
 

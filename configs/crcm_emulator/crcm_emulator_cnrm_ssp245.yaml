@@ -182,6 +182,10 @@ training:
       box_end: [ 329, 329 ]
       stride: 4
       plot: {figure_type: power_spectrum}
+    # Days per year above a tas threshold in Kelvin (303.15 K = 30 degC): prediction minus target, as a scalar
+    # (spatial RMSE of the count bias) and as a map.
+    - &days_above_threshold {name: days_above_threshold, threshold: 303.15}
+    - &days_above_threshold_map {name: days_above_threshold_map, threshold: 303.15, plot: *default_plot}
   log_interpolation_baseline: false # score the precomputed interpolation baseline and log it to Comet ML
 
 inference:
@@ -192,6 +196,8 @@ inference:
     - {name: bias_map, plot: *default_plot}
     - {name: mean_bias}
     - *temporal_power_spectrum
+    - *days_above_threshold
+    - *days_above_threshold_map
 
 debug:
   crcm_figures:

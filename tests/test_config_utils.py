@@ -19,6 +19,7 @@ from resoterre.config.metrics import (
     TemporalPowerSpectrumConfig,
     WassersteinDistanceConfig,
 )
+from resoterre.config.metrics_climate import DaysAboveThresholdConfig, DaysAboveThresholdMapConfig
 from resoterre.pipelines.crcm_emulator.crcm_emulator_training import CRCMEmulatorTrainingFromConfig
 from resoterre.pipelines.crcm_emulator.crcm_emulator_workflow import crcm_emulator_parse_config
 
@@ -158,6 +159,14 @@ def test_crcm_emulator_nested_config_from_yaml():
             stride=4,
             plot=BasePlotConfig(figure_type="power_spectrum"),
         ),
+        DaysAboveThresholdConfig(threshold=303.15),
+        DaysAboveThresholdMapConfig(
+            threshold=303.15,
+            plot=BasePlotConfig(
+                figure_type="nd_plot",
+                figure_kwargs={"reverse_i": True, "cmap": "coolwarm", "symmetric": True, "show_range": True},
+            ),
+        ),
     ]
     assert config.inference.evaluation_metrics == [
         RMSEConfig(),
@@ -175,6 +184,14 @@ def test_crcm_emulator_nested_config_from_yaml():
             box_end=(329, 329),
             stride=4,
             plot=BasePlotConfig(figure_type="power_spectrum"),
+        ),
+        DaysAboveThresholdConfig(threshold=303.15),
+        DaysAboveThresholdMapConfig(
+            threshold=303.15,
+            plot=BasePlotConfig(
+                figure_type="nd_plot",
+                figure_kwargs={"reverse_i": True, "cmap": "coolwarm", "symmetric": True, "show_range": True},
+            ),
         ),
     ]
     assert config.training.device == "cuda"

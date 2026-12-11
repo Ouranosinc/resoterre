@@ -41,6 +41,34 @@ def test_nd_plot_2d_symmetric_without_range():
     assert figure.axes[0].get_title() == "Test (2, 2)"
 
 
+def test_log_bin_mean_long_series_is_reduced_to_bins() -> None:
+    frequency = np.arange(1, 2001) / 4000
+    power = np.column_stack([np.full(2000, 3.0), frequency])
+
+    bin_frequency, bin_power = nd_plots.log_bin_mean(frequency=frequency, power=power, nb_of_bins=60)
+
+    assert len(bin_frequency) <= 60
+    assert bin_power.shape == (len(bin_frequency), 2)
+    assert np.all(np.diff(bin_frequency) > 0)
+    np.testing.assert_allclose(bin_power[:, 0], 3.0)
+    # The mean of a power column equal to the frequency is the mean frequency of the bin.
+    np.testing.assert_allclose(bin_power[:, 1], bin_frequency)
+
+
+def test_log_bin_mean_fewer_frequencies_than_bins_keeps_every_point() -> None:
+    frequency = np.arange(1, 31) / 60
+    power = np.random.rand(30, 2) + 0.1
+
+    bin_frequency, bin_power = nd_plots.log_bin_mean(frequency=frequency, power=power, nb_of_bins=200)
+
+    np.testing.assert_allclose(bin_frequency, frequency)
+    np.testing.assert_allclose(bin_power, power)
+
+
+def legend_labels(ax: plt.Axes) -> list[str]:
+    return [text.get_text() for text in ax.get_legend().get_texts()]
+
+
 @pytest.mark.parametrize(
     ("nb_of_curves", "expected_labels"),
     [(2, ["target (CRCM)", "prediction"]), (3, ["target (CRCM)", "prediction", "GCM"])],
@@ -53,13 +81,62 @@ def test_power_spectrum_plot(nb_of_curves: int, expected_labels: list[str]) -> N
     figure = nd_plots.power_spectrum_plot(plot_data, "Test")
 
     ax = figure.axes[0]
+    assert legend_labels(ax) == expected_labels
+    # Raw curves first, then one smoothed curve per label, in the fixed colours.
     lines = ax.get_lines()
-    assert [line.get_label() for line in lines] == expected_labels
-    np.testing.assert_array_equal(lines[-1].get_xdata(), frequency)
-    np.testing.assert_array_equal(lines[-1].get_ydata(), power[:, -1])
+    assert len(lines) == 2 * nb_of_curves
+    raw_lines = lines[:nb_of_curves]
+    smoothed_lines = lines[nb_of_curves:]
+    np.testing.assert_array_equal(raw_lines[-1].get_xdata(), frequency)
+    np.testing.assert_array_equal(raw_lines[-1].get_ydata(), power[:, -1])
+    assert [line.get_label() for line in smoothed_lines] == expected_labels
+    assert [line.get_color() for line in smoothed_lines] == nd_plots.SPECTRUM_COLORS[:nb_of_curves]
+    assert [line.get_color() for line in raw_lines] == nd_plots.SPECTRUM_COLORS[:nb_of_curves]
+    assert raw_lines[0].get_alpha() < smoothed_lines[0].get_alpha()
     assert ax.get_xscale() == "log"
     assert ax.get_yscale() == "log"
     assert ax.get_title() == "Test"
+    assert figure.axes[-1].get_xlabel() == "frequency [cycles/day]"
+    plt.close(figure)
+
+
+def test_power_spectrum_plot_period_axis() -> None:
+    plot_data = np.column_stack([np.arange(1, 31) / 60, np.random.rand(30, 2) + 0.1])
+
+    figure = nd_plots.power_spectrum_plot(plot_data, "Test")
+
+    period_axis = figure.axes[0].child_axes[0]
+    assert period_axis.get_xlabel() == "period"
+    assert [label.get_text() for label in period_axis.get_xticklabels()] == list(nd_plots.PERIOD_TICKS.values())
+    plt.close(figure)
+
+
+def test_power_spectrum_plot_ratio_panel() -> None:
+    frequency = np.arange(1, 31) / 60
+    target_power = np.random.rand(30) + 0.1
+    plot_data = np.column_stack([frequency, target_power, target_power, 0.5 * target_power])
+
+    figure = nd_plots.power_spectrum_plot(plot_data, "Test")
+
+    assert len(figure.axes) == 2
+    ratio_ax = figure.axes[1]
+    reference_line, prediction_ratio, gcm_ratio = ratio_ax.get_lines()
+    np.testing.assert_allclose(reference_line.get_ydata(), 1.0)
+    np.testing.assert_allclose(prediction_ratio.get_ydata(), 1.0)
+    np.testing.assert_allclose(gcm_ratio.get_ydata(), 0.5)
+    assert prediction_ratio.get_color() == nd_plots.SPECTRUM_COLORS[1]
+    assert gcm_ratio.get_color() == nd_plots.SPECTRUM_COLORS[2]
+    assert ratio_ax.get_yscale() == "log"
+    plt.close(figure)
+
+
+def test_power_spectrum_plot_single_curve_has_no_ratio_panel() -> None:
+    plot_data = np.column_stack([np.arange(1, 31) / 60, np.random.rand(30) + 0.1])
+
+    figure = nd_plots.power_spectrum_plot(plot_data, "Test")
+
+    assert len(figure.axes) == 1
+    assert legend_labels(figure.axes[0]) == ["target (CRCM)"]
     plt.close(figure)
 
 
@@ -68,5 +145,5 @@ def test_power_spectrum_plot_custom_labels() -> None:
 
     figure = nd_plots.power_spectrum_plot(plot_data, "Test", labels=["target (CRCM)", "interpolation baseline"])
 
-    assert [line.get_label() for line in figure.axes[0].get_lines()] == ["target (CRCM)", "interpolation baseline"]
+    assert legend_labels(figure.axes[0]) == ["target (CRCM)", "interpolation baseline"]
     plt.close(figure)

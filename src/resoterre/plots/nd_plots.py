@@ -4,14 +4,16 @@ from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.axes import Axes
+from matplotlib.figure import Figure
 from matplotlib.gridspec import GridSpec
 
 from resoterre.logging_utils import readable_value
 
 
 def nd_ax_plot(
-    ax: plt.Axes,
-    fig: plt.Figure,
+    ax: Axes,
+    fig: Figure,
     plot_data: np.ndarray,
     title: str,
     vmin: float | None = None,
@@ -26,9 +28,9 @@ def nd_ax_plot(
 
     Parameters
     ----------
-    ax : plt.Axes
+    ax : Axes
         The Matplotlib Axes to plot on.
-    fig : plt.Figure
+    fig : Figure
         The Matplotlib Figure to which the Axes belongs.
     plot_data : np.ndarray
         The n-dimensional data to plot. Can be 0D (scalar), 1D (vector), or 2D (matrix).
@@ -77,7 +79,7 @@ def nd_ax_plot(
 
 
 def nd_fig_plot(
-    fig: plt.Figure,
+    fig: Figure,
     plot_data: np.ndarray,
     title: str,
     vmin: float | None = None,
@@ -92,7 +94,7 @@ def nd_fig_plot(
 
     Parameters
     ----------
-    fig : plt.Figure
+    fig : Figure
         The Matplotlib Figure to plot on.
     plot_data : np.ndarray
         The n-dimensional data to plot. Can be 0D (scalar), 1D (vector), or 2D (matrix).
@@ -136,7 +138,7 @@ def nd_plot(
     cmap: str = "coolwarm",
     symmetric: bool = False,
     show_range: bool = True,
-) -> plt.Figure:
+) -> Figure:
     """
     Display a plot of n-dimensional data.
 
@@ -161,7 +163,7 @@ def nd_plot(
 
     Returns
     -------
-    plt.Figure
+    Figure
         The Matplotlib Figure containing the plot.
     """
     fig = plt.figure()
@@ -234,11 +236,75 @@ def nd_save_plot(
 # Default labels of the power columns, in column order. A curve beyond the list would raise, so add a label with each
 # new curve.
 SPECTRUM_LABELS = ["target (CRCM)", "prediction", "GCM"]
+# Colour of each power column, in the same order as the labels.
+SPECTRUM_COLORS = ["#1F3A5F", "#E07A1F", "#2A9D8F"]
+# Log-spaced frequency bins of the smoothed curves.
+NB_OF_SMOOTHING_BINS = 60
+# Ticks of the period axis: period in days, and its label.
+PERIOD_TICKS = {2: "2 d", 7: "1 week", 30: "1 month", 365: "1 year", 3650: "10 years"}
 
 
-def power_spectrum_plot(plot_data: np.ndarray, title: str, labels: list[str] | None = None) -> plt.Figure:
+def log_bin_mean(frequency: np.ndarray, power: np.ndarray, nb_of_bins: int) -> tuple[np.ndarray, np.ndarray]:
     """
-    Plot power spectra on log-log axes, one line per curve.
+    Average a spectrum in log-spaced frequency bins, to smooth it for display.
+
+    Parameters
+    ----------
+    frequency : np.ndarray
+        Positive frequencies in increasing order, of shape (frequencies,).
+    power : np.ndarray
+        Power of each curve, of shape (frequencies, curves).
+    nb_of_bins : int
+        Number of log-spaced bins between the first and the last frequency.
+
+    Returns
+    -------
+    tuple[np.ndarray, np.ndarray]
+        Mean frequency of each non-empty bin, of shape (bins,), and mean power, of shape (bins, curves).
+
+    Notes
+    -----
+    Empty bins are dropped, so a spectrum with few frequencies keeps its points instead of gaining gaps.
+    """
+    log_start = np.log10(frequency[0])
+    log_end = np.log10(frequency[-1])
+    edges = np.logspace(log_start, log_end, nb_of_bins + 1)
+    bin_of_frequency = np.digitize(frequency, edges) - 1
+    # The last frequency sits on the last edge, which digitize places one bin too far.
+    bin_of_frequency = np.clip(bin_of_frequency, 0, nb_of_bins - 1)
+    bin_frequency = []
+    bin_power = []
+    for one_bin in np.unique(bin_of_frequency):
+        in_bin = bin_of_frequency == one_bin
+        bin_frequency.append(frequency[in_bin].mean())
+        bin_power.append(power[in_bin].mean(axis=0))
+    return np.array(bin_frequency), np.array(bin_power)
+
+
+def frequency_period_inverse(values: np.ndarray) -> np.ndarray:
+    """
+    Convert frequencies in cycles/day to periods in days, or periods to frequencies.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        Frequencies in cycles/day, or periods in days.
+
+    Returns
+    -------
+    np.ndarray
+        The inverse of each value.
+    """
+    values = np.asarray(values, dtype=float)
+    # Matplotlib also calls this with 0 when it sets up the axis.
+    with np.errstate(divide="ignore"):
+        inverse = 1.0 / values
+    return inverse
+
+
+def power_spectrum_plot(plot_data: np.ndarray, title: str, labels: list[str] | None = None) -> Figure:
+    """
+    Plot power spectra on log-log axes, with the ratio of each curve to the first one below.
 
     Parameters
     ----------
@@ -251,18 +317,73 @@ def power_spectrum_plot(plot_data: np.ndarray, title: str, labels: list[str] | N
 
     Returns
     -------
-    plt.Figure
+    Figure
         The Matplotlib Figure containing the plot.
+
+    Notes
+    -----
+    Each curve is drawn twice: faint as it is, and bold after averaging in log-spaced frequency bins
+    (``log_bin_mean``), because a raw spectrum is too noisy to compare curves. The lower panel divides the
+    smoothed curves by the first one (the target) and is left out when there is a single curve.
     """
     if labels is None:
         labels = SPECTRUM_LABELS
-    figure, ax = plt.subplots()
     frequency = plot_data[:, 0]
-    nb_of_curves = plot_data.shape[1] - 1
+    power = plot_data[:, 1:]
+    nb_of_curves = power.shape[1]
+    bin_frequency, bin_power = log_bin_mean(frequency=frequency, power=power, nb_of_bins=NB_OF_SMOOTHING_BINS)
+
+    nb_of_panels = 1
+    height_ratios = [1]
+    figure_height = 5.0
+    if nb_of_curves > 1:
+        nb_of_panels = 2
+        height_ratios = [3, 1]
+        figure_height = 6.5
+    figure, axes = plt.subplots(
+        nb_of_panels,
+        1,
+        sharex=True,
+        squeeze=False,
+        figsize=(8.0, figure_height),
+        gridspec_kw={"height_ratios": height_ratios},
+    )
+    ax = axes[0, 0]
+    bottom_ax = axes[-1, 0]
+
     for curve in range(nb_of_curves):
-        ax.loglog(frequency, plot_data[:, curve + 1], label=labels[curve])
-    ax.set(title=title, xlabel="frequency [cycles/day]", ylabel="power")
-    ax.legend()
+        ax.loglog(frequency, power[:, curve], color=SPECTRUM_COLORS[curve], linewidth=0.6, alpha=0.25)
+    for curve in range(nb_of_curves):
+        ax.loglog(
+            bin_frequency,
+            bin_power[:, curve],
+            color=SPECTRUM_COLORS[curve],
+            linewidth=1.8,
+            alpha=0.9,
+            label=labels[curve],
+        )
+    ax.set_title(title, fontsize=9, wrap=True)
+    ax.set_ylabel("power")
+    ax.grid(visible=True, which="major", alpha=0.3)
+    ax.legend(frameon=False)
+    bottom_ax.set_xlabel("frequency [cycles/day]")
+
+    period_axis = ax.secondary_xaxis("top", functions=(frequency_period_inverse, frequency_period_inverse))
+    period_axis.set_xticks(list(PERIOD_TICKS.keys()))
+    period_axis.set_xticklabels(list(PERIOD_TICKS.values()))
+    period_axis.minorticks_off()
+    period_axis.set_xlabel("period")
+
+    if nb_of_curves > 1:
+        ratio_ax = axes[1, 0]
+        ratio_ax.axhline(1.0, color="0.4", linestyle="--", linewidth=0.8)
+        for curve in range(1, nb_of_curves):
+            ratio = bin_power[:, curve] / bin_power[:, 0]
+            ratio_ax.loglog(bin_frequency, ratio, color=SPECTRUM_COLORS[curve], linewidth=1.8)
+        ratio_ax.set_ylabel(f"ratio to {labels[0]}", fontsize=9)
+        ratio_ax.grid(visible=True, which="major", alpha=0.3)
+
+    figure.tight_layout()
     return figure
 
 
@@ -375,9 +496,9 @@ class CustomPColorMesh:
 
     Parameters
     ----------
-    fig : plt.Figure, optional
+    fig : Figure, optional
         The Matplotlib Figure to plot on. If None, a new figure will be created.
-    ax : plt.Axes, optional
+    ax : Axes, optional
         The Matplotlib Axes to plot on. If None, a new Axes will be created.
     scale_factor : float, optional
         A scaling factor for the figure size.
@@ -387,14 +508,14 @@ class CustomPColorMesh:
 
     def __init__(
         self,
-        fig: plt.Figure | None = None,
-        ax: plt.Axes | None = None,
+        fig: Figure | None = None,
+        ax: Axes | None = None,
         scale_factor: float = 1.0,
         show_colorbar: bool = True,
     ) -> None:
         self.fig = fig
         self.ax = ax
-        self.cbar_ax: plt.Axes | None = None
+        self.cbar_ax: Axes | None = None
         self.scale_factor = scale_factor
         self.show_colorbar = show_colorbar
         self.vmin: float | None = None

@@ -6,6 +6,8 @@ from typing import Annotated, Any
 
 from pydantic import Field, model_validator
 
+# Imported for its side effect: it registers the climate metric configs, so their names resolve in YAML files.
+from resoterre.config import metrics_climate  # noqa: F401
 from resoterre.config.base import BaseConfig
 from resoterre.config.data import CRCMEmulatorAnalysisConfig, CRCMEmulatorDataConfig, CRCMEmulatorPreprocessingConfig
 from resoterre.config.metrics import BaseMetricConfig, RMSEConfig

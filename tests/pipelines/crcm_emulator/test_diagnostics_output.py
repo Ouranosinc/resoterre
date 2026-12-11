@@ -88,7 +88,11 @@ def test_save_diagnostics_curve_labels_reach_spectrum_figures_only(tmp_path, mon
 
     def record_legend(**kwargs):
         figure = figure_dispatcher(**kwargs)
-        legends[kwargs["title"]] = [line.get_label() for line in figure.axes[0].get_lines()]
+        shown_labels = []
+        legend = figure.axes[0].get_legend()
+        if legend is not None:
+            shown_labels = [text.get_text() for text in legend.get_texts()]
+        legends[kwargs["title"]] = shown_labels
         return figure
 
     monkeypatch.setattr(diagnostics_output, "figure_dispatcher", record_legend)
