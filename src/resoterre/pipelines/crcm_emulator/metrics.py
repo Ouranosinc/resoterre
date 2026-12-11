@@ -126,9 +126,7 @@ def metrics_to_floats(metrics: dict[str, torch.Tensor]) -> dict[str, float]:
     return dict(zip(metrics.keys(), values, strict=True))
 
 
-def per_variable_metrics(
-    config: BaseMetricConfig, values: torch.Tensor | np.ndarray | float, variable_names: list[str]
-) -> dict[str, torch.Tensor | np.ndarray]:
+def per_variable_metrics(config: BaseMetricConfig, values: Any, variable_names: list[str]) -> dict[str, torch.Tensor]:
     """
     Split a metric computed for each variable into one scalar metric per variable.
 
@@ -136,19 +134,34 @@ def per_variable_metrics(
     ----------
     config : BaseMetricConfig
         Metric configuration containing the name of the metric.
-    values : torch.Tensor | np.ndarray | float
+    values : Any
         Metric values with variables on the first axis. Any remaining dimensions are preserved per variable.
     variable_names : list[str]
         Names of the variables, in channel order.
 
     Returns
     -------
-    dict[str, torch.Tensor | np.ndarray]
+    dict[str, Any]
         Per-variable metrics, named ``<variable>/<metric>`` (e.g. ``tas/rmse``), so that Comet groups metrics by
         variable.
     """
     if isinstance(values, (float, int)):
         values = np.array([values])
+    if isinstance(values, tuple):
+        # Currently this only happens with TDigest objects.
+        per_variable_dict = {}
+        for item in values:
+            item_dict = {
+                f"{config.unique_string(variable_name)}": value
+                for variable_name, value in zip(variable_names, item, strict=True)
+                if not config.variables or variable_name in config.variables
+            }
+            for key, value in item_dict.items():
+                if key not in per_variable_dict:
+                    per_variable_dict[key] = [np.array(value, dtype=object, ndmin=1)]
+                else:
+                    per_variable_dict[key].append(np.array(value, dtype=object, ndmin=1))
+        return {key: tuple(values) for key, values in per_variable_dict.items()}
     return {
         f"{config.unique_string(variable_name)}": value
         for variable_name, value in zip(variable_names, values, strict=True)
@@ -480,20 +493,12 @@ class ExtremumReducer:
         return value
 
 
-class TDigestMapReducer:
-    """
-    Update TDigest batches for maps.
+class TDigestBaseReducer:
+    """Update TDigest batches."""
 
-    Parameters
-    ----------
-    quantile : float
-        Quantile to compute, e.g., 0.5 for the median.
-    """
-
-    def __init__(self, quantile: float) -> None:
-        self.quantile = quantile
-
-    def accumulate(self, state: ReducerState | None, batch_value: torch.Tensor, batch_size: int) -> ReducerState:
+    def accumulate(
+        self, state: ReducerState | None, batch_value: tuple[np.ndarray, np.ndarray], batch_size: int
+    ) -> ReducerState:
         """
         Add a batch value to the running total.
 
@@ -501,8 +506,8 @@ class TDigestMapReducer:
         ----------
         state : ReducerState or None
             Current total and placeholder weight, or ``None`` for the first batch.
-        batch_value : torch.Tensor
-            Metric value computed for this batch.
+        batch_value : tuple[np.ndarray, np.ndarray]
+            Tuple of target and output TDigest arrays for this batch.
         batch_size : int
             Number of samples in the batch; not used by this reducer.
 
@@ -521,6 +526,69 @@ class TDigestMapReducer:
             updated_metric[0][index] = state[0][0][index].merge(batch_value[0][index])
             updated_metric[1][index] = state[0][1][index].merge(batch_value[1][index])
         return updated_metric, 1.0
+
+    def finalize(self, state: ReducerState) -> Any:
+        """
+        Convert accumulated state into the final metric value.
+
+        Parameters
+        ----------
+        state : ReducerState
+            Accumulated value and weight.
+
+        Returns
+        -------
+        Any
+            Final metric value.
+        """
+        return state[0]
+
+
+class TDigestSpatialAverageReducer(TDigestBaseReducer):
+    """Update TDigest batches and compute spatial average."""
+
+    def finalize(self, state: ReducerState) -> tuple[np.ndarray, np.ndarray]:
+        """
+        Return the accumulated spatial average.
+
+        Parameters
+        ----------
+        state : ReducerState
+            Accumulated value and weight.
+
+        Returns
+        -------
+        tuple[np.ndarray, np.ndarray]
+            Spatial average computed from the accumulated TDigest states.
+        """
+        target_tdigests = state[0][0].reshape(state[0][0].shape[0], -1)
+        output_tdigests = state[0][1].reshape(state[0][1].shape[0], -1)
+        target_merged = np.empty(target_tdigests.shape[0], dtype=object)
+        output_merged = np.empty(output_tdigests.shape[0], dtype=object)
+        for i in range(target_tdigests.shape[0]):
+            target_result = target_tdigests[i, 0].copy()
+            for tdigest in target_tdigests[i, 1:]:
+                target_result.merge_inplace(tdigest)
+            target_merged[i] = target_result
+            output_result = output_tdigests[i, 0].copy()
+            for tdigest in output_tdigests[i, 1:]:
+                output_result.merge_inplace(tdigest)
+            output_merged[i] = output_result
+        return target_merged, output_merged
+
+
+class TDigestMapReducer(TDigestBaseReducer):
+    """
+    Update TDigest batches for maps.
+
+    Parameters
+    ----------
+    quantile : float
+        Quantile to compute, e.g., 0.5 for the median.
+    """
+
+    def __init__(self, quantile: float) -> None:
+        self.quantile = quantile
 
     def finalize(self, state: ReducerState) -> torch.Tensor:
         """
@@ -582,6 +650,8 @@ class Metric(ABC):
         Name under which the metric is reported.
     allow_per_batch_evaluation : bool
         Whether the metric returns a per-batch Tensor with independent variables as first dimension.
+    shared_running_state_name : str, optional
+        Name of the shared running state, if applicable; otherwise None.
     reducer : MetricReducer
         Strategy used to aggregate batch values and finalize the metric.
 
@@ -595,7 +665,12 @@ class Metric(ABC):
 
     name: str
     allow_per_batch_evaluation: bool = True
+    shared_running_state_name: str | None = None
     reducer: MetricReducer = SAMPLE_MEAN_REDUCER
+
+    def __init__(self) -> None:
+        if self.allow_per_batch_evaluation and self.shared_running_state_name is not None:
+            raise NotImplementedError("Metrics with per-batch evaluation cannot have a shared running state.")
 
     @abstractmethod
     def __call__(self, target_data: torch.Tensor, output: torch.Tensor) -> Any:
@@ -799,6 +874,9 @@ class RMSE(Metric):
 
     name = "rmse"
 
+    def __init__(self) -> None:
+        Metric.__init__(self)
+
     def __call__(self, target_data: torch.Tensor, output: torch.Tensor) -> torch.Tensor:
         """
         Compute the metric.
@@ -830,6 +908,9 @@ class BiasMap(Metric):
 
     name = "bias_map"
 
+    def __init__(self) -> None:
+        Metric.__init__(self)
+
     def __call__(self, target_data: torch.Tensor, output: torch.Tensor) -> torch.Tensor:
         """
         Compute the metric.
@@ -860,6 +941,9 @@ class MeanBias(Metric):
 
     name = "mean_bias"
 
+    def __init__(self) -> None:
+        Metric.__init__(self)
+
     def __call__(self, target_data: torch.Tensor, output: torch.Tensor) -> torch.Tensor:
         """
         Compute the metric.
@@ -879,6 +963,51 @@ class MeanBias(Metric):
         return (per_image_and_variable(output) - per_image_and_variable(target_data)).mean(dim=-1).mean(dim=0)
 
 
+class TDigestMetric(Metric):
+    """
+    Base TDigest metric.
+
+    Notes
+    -----
+    Tracks TDigest objects to allow computation of distribution properties and sampling on the consolidated data.
+    """
+
+    name = "tdigest"
+    allow_per_batch_evaluation = False
+    shared_running_state_name = "_tdigest"
+    reducer = TDigestBaseReducer()
+
+    def __init__(self) -> None:
+        Metric.__init__(self)
+
+    def __call__(self, target_data: torch.Tensor, output: torch.Tensor) -> tuple[np.ndarray, np.ndarray]:
+        """
+        Compute the metric.
+
+        Parameters
+        ----------
+        target_data : torch.Tensor
+            The ground truth data.
+        output : torch.Tensor
+            The model output data.
+
+        Returns
+        -------
+        tuple[np.ndarray, np.ndarray]
+            First element: TDigest of target data.
+            Second element: TDigest of output data.
+        """
+        target_tdigest_array = np.empty(output.shape[1:], dtype=object)
+        output_tdigest_array = np.empty(output.shape[1:], dtype=object)
+        for index, _ in np.ndenumerate(target_tdigest_array):
+            target_tdigest_array[index] = TDigest(max_centroids=1000)
+            target_tdigest_array[index].batch_update(target_data[:, index[0], index[1], index[2]].cpu().numpy())
+        for index, _ in np.ndenumerate(output_tdigest_array):
+            output_tdigest_array[index] = TDigest(max_centroids=1000)
+            output_tdigest_array[index].batch_update(output[:, index[0], index[1], index[2]].cpu().numpy())
+        return target_tdigest_array, output_tdigest_array
+
+
 class TemporalQuantileBiasMap(Metric):
     """
     Temporal quantile bias map between the target and the output.
@@ -895,6 +1024,7 @@ class TemporalQuantileBiasMap(Metric):
 
     name = "temporal_quantile_bias_map"
     allow_per_batch_evaluation = False
+    shared_running_state_name = "_tdigest"
 
     def __init__(self, quantile: float):
         self.quantile = quantile
@@ -944,10 +1074,34 @@ class TemporalQuantileBias(TemporalQuantileBiasMap):
 
     name = "temporal_quantile_bias"
     allow_per_batch_evaluation = False
+    shared_running_state_name = "_tdigest"
 
     def __init__(self, quantile: float):
         self.quantile = quantile
         self.reducer = TDigestReducer(quantile=quantile)
+
+
+class SpatioTemporalDistribution(TDigestMetric):
+    """
+    Spatio-temporal distribution of the target and the output.
+
+    Notes
+    -----
+    Computed on the pixel values of each image of each variable, then averaged over the batch, which leaves one value
+    per variable.
+    It only compares the distributions of the values (e.g. of the temperatures), not their spatial arrangement. With
+    the same number of pixels on both sides, it is the mean absolute difference between the sorted values. It has the
+    units of the variable, and is 0 for identical distributions.
+
+    Tracks TDigest objects to allow computation of temporal quantiles on the consolidated data.
+    """
+
+    name = "spatio_temporal_distribution"
+    allow_per_batch_evaluation = False
+    shared_running_state_name = "_tdigest"
+
+    def __init__(self) -> None:
+        self.reducer = TDigestSpatialAverageReducer()
 
 
 class CCC(Metric):
@@ -1011,6 +1165,9 @@ class WassersteinDistance(Metric):
     """
 
     name = "wasserstein_distance"
+
+    def __init__(self) -> None:
+        Metric.__init__(self)
 
     def __call__(self, target_data: torch.Tensor, output: torch.Tensor) -> torch.Tensor:
         """
@@ -1168,12 +1325,15 @@ def running_consolidation(
     The statistics stay on the device, so there is no GPU synchronization until ``consolidation``.
     """
     for key, batch_metric_object in metrics.items():
+        if isinstance(batch_metric_object, str):
+            # This key refers to a shared running state, this shared state will be updated by its key
+            continue
         reducer = reducer_for_key(key, configs)
         running_metrics[key] = reducer.accumulate(running_metrics.get(key, None), batch_metric_object, batch_size)
 
 
 def consolidation(
-    running_metrics: dict[str, ReducerState],
+    running_metrics: dict[str, Any],
     configs: dict[str, BaseMetricConfig],
     list_of_variables: list[str] | None = None,
 ) -> dict[str, float | torch.Tensor | np.ndarray]:
@@ -1182,8 +1342,8 @@ def consolidation(
 
     Parameters
     ----------
-    running_metrics : dict[str, ReducerState]
-        Running statistics keyed by metric as string, with values (running value, total weight).
+    running_metrics : dict[str, Any]
+        Running statistics keyed by metric as string.
     configs : dict[str, BaseMetricConfig]
         Metric configuration objects keyed by metric as string.
     list_of_variables : list[str], optional
@@ -1196,6 +1356,9 @@ def consolidation(
     """
     results: dict[str, float | torch.Tensor | np.ndarray] = {}
     for key, state in running_metrics.items():
+        if isinstance(state, str):
+            # state comes from a shared running state
+            state = running_metrics[state]
         reducer = reducer_for_key(key, configs)
         value = reducer.finalize(state)
         if isinstance(value, torch.Tensor):

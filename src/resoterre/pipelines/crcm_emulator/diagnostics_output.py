@@ -68,6 +68,29 @@ def diagnostic_title(name: str) -> str:
     return f"{name} [{units}]" if units else name
 
 
+def diagnostic_plot_kwargs(name: str, figure_type: str | None) -> dict[str, str]:
+    """
+    Get the keyword arguments for the diagnostic plot of a result.
+
+    Parameters
+    ----------
+    name : str
+        Result name (``<variable>/<metric>_<key>``).
+    figure_type : str or None
+        Type of the plot.
+
+    Returns
+    -------
+    dict[str, str]
+        Keyword arguments for the plot.
+    """
+    name_split = name.split("/")
+    variable_units_str = variable_units(name) or ""
+    if figure_type == "violin_plot":
+        return {"title": name_split[1], "ylabel": f"{name_split[0]} ({variable_units_str})"}
+    return {"title": diagnostic_title(name)}
+
+
 def save_diagnostics(
     results: dict[str, Any],
     output_directory: Path,
@@ -122,11 +145,16 @@ def save_diagnostics(
         metric_config = metric_mapping[name]
         if metric_config.plot is None or metric_config.plot.figure_type is None:
             continue
+        plot_kwargs = diagnostic_plot_kwargs(name, metric_config.plot.figure_type)
+        # ToDo: data for TDigest needs to be transformed.
         figure = figure_dispatcher(
             figure_type=metric_config.plot.figure_type,
             data=data,
-            title=diagnostic_title(name),
-            figure_kwargs=metric_config.plot.figure_kwargs,
+            title=plot_kwargs.get("title", ""),
+            figure_kwargs={
+                **metric_config.plot.figure_kwargs,
+                **{k: v for k, v in plot_kwargs.items() if k != "title"},
+            },
         )
         path_figure = Path(output_directory, f"{prefix}_{file_safe_name(name)}.png")
         figure.savefig(path_figure)

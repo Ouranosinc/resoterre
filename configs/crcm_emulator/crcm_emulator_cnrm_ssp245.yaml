@@ -155,6 +155,8 @@ _definitions:
       cmap: coolwarm
       symmetric: true
       show_range: true
+  violin_plot: &violin_plot
+    figure_type: violin_plot
 
 training:
   nb_of_epochs: 20
@@ -181,6 +183,7 @@ inference:
     - {name: wasserstein_distance}
     - {name: bias_map, plot: *default_plot}
     - {name: mean_bias}
+    - {name: spatio_temporal_distribution, plot: *violin_plot}
 
 debug:
   crcm_figures:
