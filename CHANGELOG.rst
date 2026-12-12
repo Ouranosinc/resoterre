@@ -10,7 +10,7 @@ Contributors: Francis Charette-Migneault (:user:`fmigneault`), Blaise Gauvin St-
 
 Changes
 ^^^^^^^
-* Add a ``temporal_power_spectrum`` metric comparing target and prediction over a box of pixels, plotted on log-log axes.
+* Add a ``temporal_power_spectrum`` metric comparing target, prediction and GCM power over a box of pixels, plotted on log-log axes (:issue:`196`, :pull:`253`).
 * Update CRCM emulator default configuration values based on the first round of ablations. (:pull:`247`).
 * Step learning rate schedulers per training step instead of per epoch (replacing ``training.lr_warmup_epochs`` with ``training.lr_warmup_steps``), lower the default CRCM emulator learning rate to ``3e-4`` (based on first ablations), and also logging the learning rate at each training step. (:issue:`241`, :pull:`244`).
 * Update preprocessing path naming conventions from being keyed by experiment-name to model-scenario. (:pull:`#213`)

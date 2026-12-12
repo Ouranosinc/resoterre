@@ -176,6 +176,7 @@ training:
     # included; box_end: null goes to the image edge). Every stride-th pixel of the box is kept, in both directions.
     # Memory: pixels x days x 8 bytes on the device until the end of each period. This box is 400 pixels, about 18 MB;
     # the whole image needs stride >= 8 (about 230 MB at stride 8).
+    # Make sure the box fits within the 576 x 576 grid.
     - &temporal_power_spectrum
       name: temporal_power_spectrum
       box_start: [ 250, 250 ]

@@ -24,7 +24,12 @@ from resoterre.config import (
     CRCMEmulatorTrainingConfig,
     OptimizerConfig,
 )
-from resoterre.config.metrics import MeanBiasConfig, RMSEConfig, TemporalQuantileBiasConfig
+from resoterre.config.metrics import (
+    MeanBiasConfig,
+    RMSEConfig,
+    TemporalPowerSpectrumConfig,
+    TemporalQuantileBiasConfig,
+)
 from resoterre.config.metrics_climate import DaysAboveThresholdConfig
 from resoterre.data_generators.crcm_emulator_mock_dataset import CRCMEmulatorMockDataset
 from resoterre.data_management.timeseries import MultiTimeseries
@@ -581,6 +586,7 @@ def test_crcm_emulator_consolidation_weights_losses_by_batch_size():
         running_validation_metrics={},
         validation_metrics=MultiTimeseries(),
         validation_diagnostics={},
+        validation_data_loaders={},
         metric_config_mapping={},
     )
     consolidator = crcm_emulator_training.CRCMEmulatorTrainingFromConfig
@@ -759,7 +765,8 @@ def test_evaluate_uses_active_metric_configuration(tmp_path: Path, monkeypatch: 
     output[:, 1] = -1.0
     monkeypatch.setattr(runner, "forward_batch", MagicMock(return_value=(target, target, output)))
     results = runner.evaluate(
-        [{}], evaluation_metrics=[DaysAboveThresholdConfig(variables=["tas", "pr"], threshold=290.0, days_per_year=4.0)]
+        td.DataLoader([{}], batch_size=None),
+        evaluation_metrics=[DaysAboveThresholdConfig(variables=["tas", "pr"], threshold=290.0, days_per_year=4.0)],
     )
     assert results["tas/days_above_threshold_threshold_290_days_per_year_4"] == pytest.approx(4.0)
     assert results["pr/days_above_threshold_threshold_290_days_per_year_4"] == pytest.approx(0.0)
@@ -916,3 +923,127 @@ def test_crcm_emulator_evaluate_saves_predictions():
         expected = denormalize_crcm(output, ["tas", "pr"])[0].numpy()
         np.testing.assert_allclose(saved["tas"].values[2], expected[0], rtol=1e-4)
         np.testing.assert_allclose(saved["pr"].values[2], expected[1], rtol=1e-4)
+
+
+class _FakeGCMDataset:
+    """GCM zarr stand-in: cell (ci, cj) holds a sine of frequency index 1 + (ci % 4) * 4 + (cj % 4) over 64 days."""
+
+    num_days = 64
+
+    def __init__(self, num_cells: int) -> None:
+        time = np.arange(self.num_days + 10)  # 10 extra days, so that gcm indices differ from row numbers
+        cells_i, cells_j = np.meshgrid(np.arange(num_cells), np.arange(num_cells), indexing="ij")
+        frequency_index = 1 + (cells_i % 4) * 4 + (cells_j % 4)
+        data = np.sin(2 * np.pi * frequency_index[None] * time[:, None, None] / self.num_days)
+        self.gcm = xarray.Dataset({"tas": (("time", "rlat", "rlon"), data)})
+        self.valid_time_idx = {"GCM_ssp245_r1": [(gcm_idx, gcm_idx - 5) for gcm_idx in range(5, 5 + self.num_days)]}
+
+    def get_open_dataset(self, dataset_type: str, key: str) -> xarray.Dataset:
+        return self.gcm
+
+
+def test_add_gcm_power_spectra_appends_the_spectrum_of_the_cells_under_the_box():
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        runner = _two_variable_runner(tmp_dir, CRCMEmulatorLossConfig())  # tile_size 128, coarsen_factor 4
+    # pixels i 8, 12 -> cells 2, 3; pixels j 12, 16 -> cells 3, 4
+    config = TemporalPowerSpectrumConfig(box_start=(8, 12), box_end=(15, 19), stride=4)
+    name = config.unique_string("tas")
+    runner.metric_config_mapping = {name: config}
+    num_rows = _FakeGCMDataset.num_days // 2
+    stage_01_result = torch.ones(num_rows, 3)
+    results: dict[str, Any] = {name: stage_01_result, "tas/rmse": 1.0}
+
+    runner.add_gcm_power_spectra(results=results, dataset=_FakeGCMDataset(num_cells=32), key=None)
+
+    assert results["tas/rmse"] == 1.0
+    assert results[name].shape == (num_rows, 4)
+    assert torch.equal(results[name][:, :3], stage_01_result)
+    gcm_power = results[name][:, 3]
+    peak_frequency_indices = set((torch.nonzero(gcm_power > 1e-3 * gcm_power.max()).flatten() + 1).tolist())
+    # cells (2, 3), (2, 4), (3, 3), (3, 4)
+    assert peak_frequency_indices == {12, 9, 16, 13}
+
+
+@pytest.mark.parametrize(("key", "expected_reads"), [("historical", 1), (None, 2)])
+def test_add_gcm_power_spectra_reads_the_gcm_once_per_period_key(key, expected_reads):
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        runner = _two_variable_runner(tmp_dir, CRCMEmulatorLossConfig())
+    config = TemporalPowerSpectrumConfig(box_start=(8, 12), box_end=(15, 19), stride=4)
+    name = config.unique_string("tas")
+    runner.metric_config_mapping = {name: config}
+    dataset = _FakeGCMDataset(num_cells=32)
+    dataset.get_open_dataset = MagicMock(return_value=dataset.gcm)  # type: ignore[method-assign]
+    num_rows = _FakeGCMDataset.num_days // 2
+
+    first_results: dict[str, Any] = {name: torch.ones(num_rows, 3)}
+    runner.add_gcm_power_spectra(results=first_results, dataset=dataset, key=key)
+    second_results: dict[str, Any] = {name: torch.ones(num_rows, 3)}
+    runner.add_gcm_power_spectra(results=second_results, dataset=dataset, key=key)
+
+    assert dataset.get_open_dataset.call_count == expected_reads
+    assert torch.equal(second_results[name], first_results[name])
+
+
+@pytest.mark.parametrize(
+    ("variable", "num_rows", "crcm_units"),
+    [("pr", 32, "kg m-2 s-1"), ("tas", 33, "K"), ("tas", 32, "degC")],
+    ids=["variable_not_in_gcm_zarr", "row_count_mismatch", "units_mismatch"],
+)
+def test_add_gcm_power_spectra_keeps_two_curves_and_warns_when_the_gcm_does_not_fit(
+    variable, num_rows, crcm_units, monkeypatch, caplog
+):
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        runner = _two_variable_runner(tmp_dir, CRCMEmulatorLossConfig())
+    monkeypatch.setattr(crcm_variables[variable], "units", crcm_units)
+    config = TemporalPowerSpectrumConfig(box_start=(8, 12), box_end=(15, 19), stride=4)
+    name = config.unique_string(variable)
+    runner.metric_config_mapping = {name: config}
+    stage_01_result = torch.ones(num_rows, 3)
+    results: dict[str, Any] = {name: stage_01_result}
+
+    with caplog.at_level("WARNING"):
+        runner.add_gcm_power_spectra(results=results, dataset=_FakeGCMDataset(num_cells=32), key="historical")
+
+    assert results[name] is stage_01_result
+    assert any(record.levelname == "WARNING" and name in record.getMessage() for record in caplog.records)
+
+
+class _MockDatasetWithGCM(CRCMEmulatorMockDataset):
+    """Mock samples for the model, with the raw GCM zarr of ``_FakeGCMDataset`` on the same days."""
+
+    def __init__(self) -> None:
+        super().__init__(num_samples=_FakeGCMDataset.num_days, tile_size=128, coarsen_factor=4)
+        fake_gcm = _FakeGCMDataset(num_cells=32)
+        self.gcm = fake_gcm.gcm
+        self.valid_time_idx = fake_gcm.valid_time_idx
+
+    def get_open_dataset(self, dataset_type: str, key: str) -> xarray.Dataset:
+        return self.gcm
+
+
+def test_validation_and_evaluate_report_the_gcm_curve():
+    spectrum_config = TemporalPowerSpectrumConfig(variables=["tas"], box_start=(8, 12), box_end=(15, 19), stride=4)
+    name = spectrum_config.unique_string("tas")
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        runner = _two_variable_runner(tmp_dir, CRCMEmulatorLossConfig())
+    training = runner.config.training.model_copy(update={"validation_metrics": [spectrum_config]})
+    inference = runner.config.inference.model_copy(update={"evaluation_metrics": [spectrum_config]})
+    # set after init, so that no dataset is built from zarr files; the key names the period in the results
+    data = runner.config.data.model_copy(
+        update={"validation_periods": {"historical": [datetime(2000, 1, 1), datetime(2000, 3, 4)]}}
+    )
+    runner.config = runner.config.model_copy(update={"data": data, "training": training, "inference": inference})
+    runner.dataset = _MockDatasetWithGCM()
+    runner.init_unet()
+    data_loader = td.DataLoader(runner.dataset, batch_size=4, shuffle=False)
+    runner.validation_data_loaders = {"historical": data_loader}
+    runner.validation_data_loader = data_loader
+    num_rows = _FakeGCMDataset.num_days // 2
+
+    runner.validation_loop(epoch=1)
+    results = runner.evaluate(data_loader)
+
+    assert runner.validation_diagnostics[f"{name}_historical"].shape == (num_rows, 4)
+    assert results[name].shape == (num_rows, 4)
+    assert torch.equal(results[name][:, 3], runner.validation_diagnostics[f"{name}_historical"][:, 3])
+    assert set(runner.gcm_power_spectra) == {f"{name}_historical"}

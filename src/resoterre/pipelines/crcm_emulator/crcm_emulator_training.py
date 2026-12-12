@@ -14,8 +14,10 @@ from torch.utils import data as td
 from tqdm import tqdm
 
 from resoterre.config import BaseMetricConfig, CRCMEmulatorConfig
+from resoterre.config.metrics import TemporalPowerSpectrumConfig
 from resoterre.data_management.timeseries import MultiTimeseries
-from resoterre.datasets.crcm.crcm_variables import is_unit_only_normalization
+from resoterre.datasets.cmip6.cmip6_variables import cmip6_variables
+from resoterre.datasets.crcm.crcm_variables import crcm_variables, is_unit_only_normalization
 from resoterre.hybrid_data_loaders.crcm_emulator_data_loader import CRCMEmulatorDataset
 from resoterre.logging_utils import CustomLogging
 from resoterre.ml.network_manager import NeuralNetworksManager
@@ -34,6 +36,7 @@ from resoterre.pipelines.crcm_emulator.metrics import (
     build_metrics,
     consolidation,
     denormalize_crcm,
+    mean_power_spectrum,
     metrics_to_floats,
     per_variable_metrics,
     running_consolidation,
@@ -110,6 +113,8 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
         self.running_validation_metrics: dict[str, tuple[torch.Tensor, float]] = {}
         # Interpolation baseline metrics, computed once, re-logged at each validation (see score_interpolation_baseline)
         self.interpolation_baseline_metrics: dict[str, float] = {}
+        # GCM power of each temporal power spectrum, by "<metric>_<period key>"; the GCM never changes during a run
+        self.gcm_power_spectra: dict[str, torch.Tensor] = {}
         self.init_unet()
         self.loss_functions = {name: loss_class() for name, loss_class in AVAILABLE_LOSSES.items()}
 
@@ -516,6 +521,8 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
                     )
         results = consolidation(self.running_validation_metrics, self.metric_config_mapping)
         self.running_validation_metrics = {}
+        dataset = cast(CRCMEmulatorDataset, data_loader.dataset)
+        self.add_gcm_power_spectra(results=results, dataset=dataset, key=None)
         return results
 
     def evaluate_by_key(
@@ -546,6 +553,78 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
             key_results = self.evaluate(data_loader, desc=f"{desc} {key}", prediction_writer=prediction_writer)
             results.update({f"{name}_{key}": value for name, value in key_results.items()})
         return results
+
+    def add_gcm_power_spectra(self, results: dict[str, Any], dataset: CRCMEmulatorDataset, key: str | None) -> None:
+        """
+        Append the GCM power as a fourth column to each temporal power spectrum of ``results``, in place.
+
+        Parameters
+        ----------
+        results : dict[str, Any]
+            Consolidated results of one period, by metric name without the period key.
+        dataset : CRCMEmulatorDataset
+            Dataset of the period. Its raw GCM zarr is read on the same days as the model's series.
+        key : str | None
+            Period key, used to cache the GCM spectrum. None disables the cache.
+
+        Notes
+        -----
+        The GCM cells are the cells under the kept pixels, each counted once. The GCM is read from the zarr before any
+        normalization, so it is in physical units whatever the target normalization.
+        """
+        coarsen_factor = cast(int, self.config.data.coarsen_factor)
+        for name, value in list(results.items()):
+            config = self.metric_config_mapping.get(name)
+            if not isinstance(config, TemporalPowerSpectrumConfig) or not isinstance(value, torch.Tensor):
+                continue
+            cache_name = f"{name}_{key}"
+            gcm_power = None
+            if key is not None:
+                gcm_power = self.gcm_power_spectra.get(cache_name)
+            if gcm_power is None:
+                variable = name.split("/")[0]
+                gcm_units = cmip6_variables[variable].units
+                crcm_units = crcm_variables[variable].units
+                if gcm_units != crcm_units:
+                    logger.warning("No GCM curve for %s: GCM units %s, CRCM units %s.", name, gcm_units, crcm_units)
+                    continue
+                i_stop = self.config.data.tile_size
+                j_stop = self.config.data.tile_size
+                if config.box_end is not None:
+                    i_stop = config.box_end[0] + 1
+                    j_stop = config.box_end[1] + 1
+                cells_i = np.unique(np.arange(config.box_start[0], i_stop, config.stride) // coarsen_factor)
+                cells_j = np.unique(np.arange(config.box_start[1], j_stop, config.stride) // coarsen_factor)
+                # simulations of one period are joined end to end, in the order the unshuffled loader yields them
+                series_parts = []
+                missing_in = None
+                for gcm_str, time_pairs in dataset.valid_time_idx.items():
+                    gcm_dataset = dataset.get_open_dataset("gcm", gcm_str)
+                    if variable not in gcm_dataset:
+                        missing_in = gcm_str
+                        break
+                    gcm_indices = [gcm_idx for gcm_idx, _ in time_pairs]
+                    gcm_variable = gcm_dataset[variable]
+                    time_dim, i_dim, j_dim = gcm_variable.dims
+                    part = gcm_variable.isel({time_dim: gcm_indices, i_dim: cells_i, j_dim: cells_j}).values
+                    series_parts.append(part.reshape(len(gcm_indices), -1))
+                if missing_in is not None:
+                    logger.warning("No GCM curve for %s: %s is not in the GCM zarr of %s.", name, variable, missing_in)
+                    continue
+                series = torch.from_numpy(np.concatenate(series_parts, axis=0))
+                gcm_power = mean_power_spectrum(series[:, :, None])[:, 1]
+            if key is not None:
+                self.gcm_power_spectra[cache_name] = gcm_power
+            if gcm_power.shape[0] != value.shape[0]:
+                logger.warning(
+                    "No GCM curve for %s: %d GCM frequencies, %d model frequencies.",
+                    name,
+                    gcm_power.shape[0],
+                    value.shape[0],
+                )
+                continue
+            gcm_column = gcm_power[:, None].to(device=value.device, dtype=value.dtype)
+            results[name] = torch.cat([value, gcm_column], dim=1)
 
     def running_consolidation(
         self,
@@ -592,6 +671,10 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
             list_of_variables=self.config.data.crcm_variables,
         )
         self.running_validation_metrics = {}
+        # without a validation period there is no dataset to read the GCM curve from
+        if key in self.validation_data_loaders:
+            validation_dataset = cast(CRCMEmulatorDataset, self.validation_data_loaders[key].dataset)
+            self.add_gcm_power_spectra(results=consolidated, dataset=validation_dataset, key=key)
         suffix = f"_{key}" if key else ""
         single_values_metrics = {
             f"{name}{suffix}": value for name, value in consolidated.items() if isinstance(value, (float, int))
