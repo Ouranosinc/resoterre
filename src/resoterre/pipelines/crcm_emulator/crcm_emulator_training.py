@@ -599,6 +599,9 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
                 series_parts = []
                 missing_in = None
                 for gcm_str, time_pairs in dataset.valid_time_idx.items():
+                    # every simulation has an entry, empty when it has no day in this period
+                    if not time_pairs:
+                        continue
                     gcm_dataset = dataset.get_open_dataset("gcm", gcm_str)
                     if variable not in gcm_dataset:
                         missing_in = gcm_str

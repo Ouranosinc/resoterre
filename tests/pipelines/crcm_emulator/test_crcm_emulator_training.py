@@ -1047,3 +1047,22 @@ def test_validation_and_evaluate_report_the_gcm_curve():
     assert results[name].shape == (num_rows, 4)
     assert torch.equal(results[name][:, 3], runner.validation_diagnostics[f"{name}_historical"][:, 3])
     assert set(runner.gcm_power_spectra) == {f"{name}_historical"}
+
+
+def test_add_gcm_power_spectra_skips_simulations_without_days_in_the_period():
+    # Every simulation gets an entry in valid_time_idx, e.g. the SSP simulation is empty in the historical period.
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        runner = _two_variable_runner(tmp_dir, CRCMEmulatorLossConfig())
+    config = TemporalPowerSpectrumConfig(box_start=(8, 12), box_end=(15, 19), stride=4)
+    name = config.unique_string("tas")
+    runner.metric_config_mapping = {name: config}
+    num_rows = _FakeGCMDataset.num_days // 2
+    dataset = _FakeGCMDataset(num_cells=32)
+    one_simulation_results: dict[str, Any] = {name: torch.ones(num_rows, 3)}
+    runner.add_gcm_power_spectra(results=one_simulation_results, dataset=dataset, key=None)
+
+    dataset.valid_time_idx["GCM_historical_r1"] = []
+    results: dict[str, Any] = {name: torch.ones(num_rows, 3)}
+    runner.add_gcm_power_spectra(results=results, dataset=dataset, key=None)
+
+    torch.testing.assert_close(results[name], one_simulation_results[name])
