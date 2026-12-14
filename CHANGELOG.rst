@@ -10,6 +10,7 @@ Contributors: Francis Charette-Migneault (:user:`fmigneault`), Blaise Gauvin St-
 
 Changes
 ^^^^^^^
+* Add ``AsymmetricMAELoss`` (``asymmetric_mae``) for CRCM emulator precipitation training (requiring ``mm_per_day`` target normalization) with automatic per-pixel Gamma parameter fitting and NetCDF caching via ``loss.gamma_params_path``. (:issue:`230`, :pull:`252`).
 * Add repeatable ``-o``/``--override key.path=value`` CLI config overrides to CRCM emulator ``03_train.py`` and ``04_inference.py`` via ``apply_config_overrides`` in ``resoterre.config_utils``. (:issue:`249`, :pull:`251`).
 * Update CRCM emulator default configuration values based on the first round of ablations. (:pull:`247`).
 * Step learning rate schedulers per training step instead of per epoch (replacing ``training.lr_warmup_epochs`` with ``training.lr_warmup_steps``), lower the default CRCM emulator learning rate to ``3e-4`` (based on first ablations), and also logging the learning rate at each training step. (:issue:`241`, :pull:`244`).
