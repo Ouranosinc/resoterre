@@ -33,7 +33,7 @@ from resoterre.logging_utils import start_root_logger
 from resoterre.pipelines.crcm_emulator import crcm_emulator_training
 from resoterre.pipelines.crcm_emulator.crcm_emulator_zarr import PredictionZarrWriter
 from resoterre.pipelines.crcm_emulator.losses import AsymmetricMAELoss
-from resoterre.pipelines.crcm_emulator.metrics import denormalize_crcm
+from resoterre.pipelines.crcm_emulator.metrics import denormalize_crcm, reducer_for_key
 
 
 def test_crcm_emulator_training():
@@ -299,9 +299,18 @@ def test_crcm_emulator_test_evaluation_reports_test_metrics():
         for metric_configs, expected in (
             (
                 [MeanBiasConfig(variables=["tas", "pr"])],
-                {"loss", "mae_loss", "tas/mae_loss", "pr/mae_loss", "tas/mean_bias", "pr/mean_bias"},
+                {
+                    "loss",
+                    "mae_loss",
+                    "tas/mae_loss",
+                    "pr/mae_loss",
+                    "tas/weighted_loss",
+                    "pr/weighted_loss",
+                    "tas/mean_bias",
+                    "pr/mean_bias",
+                },
             ),
-            ([], {"loss", "mae_loss", "tas/mae_loss", "pr/mae_loss"}),
+            ([], {"loss", "mae_loss", "tas/mae_loss", "pr/mae_loss", "tas/weighted_loss", "pr/weighted_loss"}),
         ):
             runner = make_runner(config.training)
             runner.config = runner.config.model_copy(
@@ -798,6 +807,47 @@ def test_crcm_emulator_asymmetric_mae_validation_and_training_loss(tmp_path: Pat
     assert metrics["pr/asymmetric_mae_loss"].item() > 10.0
     assert "tas/asymmetric_mae_loss" not in metrics
     assert loss.item() == pytest.approx((metrics["tas/mae_loss"].item() + metrics["pr/asymmetric_mae_loss"].item()) / 2)
+    assert metrics["tas/weighted_loss"].item() + metrics["pr/weighted_loss"].item() == pytest.approx(loss.item())
+
+
+def test_crcm_emulator_weighted_loss_and_output_grad_norms(tmp_path: Path) -> None:
+    target = torch.zeros(2, 2, 16, 16)
+    output = torch.stack([torch.ones(2, 16, 16), 3 * torch.ones(2, 16, 16)], dim=1)
+    runner = _two_variable_runner(
+        str(tmp_path),
+        CRCMEmulatorLossConfig(variables={"tas": {"mae": 1.0, "mse": 1.0}, "pr": {"mae": 3.0}}),
+    )
+    loss, metrics = runner.training_loss_computation(target, output)
+    # tas contributes (1*1 + 1*1) / 5 = 0.4, pr contributes (3*3) / 5 = 1.8
+    assert metrics["tas/weighted_loss"].item() == pytest.approx(0.4)
+    assert metrics["pr/weighted_loss"].item() == pytest.approx(1.8)
+    assert metrics["tas/weighted_loss"].item() + metrics["pr/weighted_loss"].item() == pytest.approx(loss.item())
+    assert reducer_for_key("tas/weighted_loss", {}) is reducer_for_key("loss", {})
+
+    # Single-target runs omit redundant <var>/weighted_loss
+    single = crcm_emulator_training.CRCMEmulatorTrainingFromConfig(
+        config=_celsius_config(str(tmp_path), "z_score", "tas")
+    )
+    _, single_metrics = single.training_loss_computation(target[:, :1], output[:, :1])
+    assert "tas/weighted_loss" not in single_metrics
+
+    # Output gradient norms are computed per variable after backward() with zero extra backward passes
+    runner.dataset = CRCMEmulatorMockDataset(
+        num_samples=4,
+        num_input_channels=2,
+        num_output_channels=2,
+        tile_size=128,
+        coarsen_factor=4,
+    )
+    runner.init_unet()
+    assert runner.output_grad_norms() == {}
+    batch = next(iter(td.DataLoader(runner.dataset, batch_size=2)))
+    runner.optimizers["UNet"].zero_grad()
+    runner.training_step(batch, epoch=1)
+    last_values = runner.metrics.last_values()
+    assert last_values["tas/output_grad_norm"] > 0.0
+    assert last_values["pr/output_grad_norm"] > 0.0
+    assert last_values["tas/weighted_loss"] + last_values["pr/weighted_loss"] == pytest.approx(last_values["loss"])
 
 
 def _baseline_runner(

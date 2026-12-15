@@ -17,12 +17,14 @@ crcm_variables = VariableHandlerCollection()
 
 # Affine target normalizations that do not scale to [-1, 1]: mode -> (required units, scale, shift), with
 # y = scale * x + shift. A precipitation flux in kg m-2 s-1 is numerically a depth rate in mm s-1.
-# z_score uses the mean and standard deviation of the normalization statistics (tas only), set by
-# ``configure_crcm_variables``.
 _unit_only_normalizations: dict[str, tuple[str, float, float]] = {
     "celsius": ("K", 1.0, -KELVIN_TO_CELSIUS_OFFSET),
     "mm_per_day": ("kg m-2 s-1", SECONDS_PER_DAY, 0.0),
 }
+
+# Per-variable z-score affine parameters: variable -> (scale, shift) with y = scale * x + shift, populated from the
+# normalization statistics by ``configure_crcm_variables``.
+_z_score_normalizations: dict[str, tuple[float, float]] = {}
 
 
 def configure_crcm_variables(scenario: str, climate_vars_stats_file: str) -> None:
@@ -46,11 +48,13 @@ def configure_crcm_variables(scenario: str, climate_vars_stats_file: str) -> Non
     }
     # Valid range of the CRCM variables: observed min and max of the normalization statistics.
     valid_range = {name: (float(row["min"]), float(row["max"])) for name, row in stats.items()}
-    _unit_only_normalizations["z_score"] = (
-        "K",
-        1.0 / float(stats["tas"]["std"]),
-        -float(stats["tas"]["mean"]) / float(stats["tas"]["std"]),
-    )
+    _z_score_normalizations.clear()
+    for name, row in stats.items():
+        std = float(row["std"])
+        mean = float(row["mean"])
+        if std <= 0:
+            raise ValueError(f"Cannot compute z_score normalization for '{name}' with non-positive std={std}.")
+        _z_score_normalizations[name] = (1.0 / std, -mean / std)
     variable_specs: dict[str, dict[str, Any]] = {
         "tas": {"units": "K", "mean_min": 263.15, "mean_max": 293.15},
         "pr": {
@@ -86,7 +90,7 @@ configure_crcm_variables(DEFAULT_NORMALIZATION_STATS_SCENARIO, DEFAULT_CLIMATE_V
 
 def is_unit_only_normalization(mode: str | None) -> bool:
     """
-    Whether a target normalization only converts units, without scaling to [-1, 1].
+    Whether a target normalization is affine without scaling to [-1, 1].
 
     Parameters
     ----------
@@ -98,46 +102,79 @@ def is_unit_only_normalization(mode: str | None) -> bool:
     bool
         True for ``"celsius"``, ``"mm_per_day"`` and ``"z_score"``.
     """
-    return mode in _unit_only_normalizations
+    return mode in _unit_only_normalizations or mode == "z_score"
 
 
-def to_target_units(data: Any, mode: str) -> Any:
+def _affine_params(mode: str, variable_name: str | None = None) -> tuple[float, float]:
     """
-    Convert data from the units of the CRCM files to the units of a unit-only target normalization.
+    Return the ``(scale, shift)`` parameters for an affine target normalization.
+
+    Parameters
+    ----------
+    mode : str
+        Target normalization mode (``"celsius"``, ``"mm_per_day"`` or ``"z_score"``).
+    variable_name : str, optional
+        CRCM variable name. Required when ``mode == "z_score"``.
+
+    Returns
+    -------
+    tuple[float, float]
+        ``(scale, shift)`` such that ``target = scale * physical + shift``.
+    """
+    if mode == "z_score":
+        if variable_name is None:
+            raise ValueError("The 'z_score' target normalization requires 'variable_name'.")
+        if variable_name not in _z_score_normalizations:
+            raise ValueError(f"No z_score normalization statistics available for CRCM variable '{variable_name}'.")
+        return _z_score_normalizations[variable_name]
+    if mode not in _unit_only_normalizations:
+        raise ValueError(f"Unknown target normalization '{mode}'.")
+    _, scale, shift = _unit_only_normalizations[mode]
+    return scale, shift
+
+
+def to_target_units(data: Any, mode: str, variable_name: str | None = None) -> Any:
+    """
+    Convert data from the units of the CRCM files to the units of an affine target normalization.
 
     Parameters
     ----------
     data : numpy.ndarray or torch.Tensor
         Data in the units of the CRCM files.
     mode : str
-        Unit-only target normalization, ``"celsius"`` (K to degC) or ``"mm_per_day"`` (kg m-2 s-1 to mm/day).
+        Affine target normalization: ``"celsius"`` (K to degC), ``"mm_per_day"`` (kg m-2 s-1 to mm/day), or
+        ``"z_score"`` (standardized with the variable's training mean and standard deviation).
+    variable_name : str, optional
+        CRCM variable name, required when ``mode == "z_score"``.
 
     Returns
     -------
     numpy.ndarray or torch.Tensor
         Data in the target units.
     """
-    _, scale, shift = _unit_only_normalizations[mode]
+    scale, shift = _affine_params(mode, variable_name)
     return data * scale + shift
 
 
-def from_target_units(data: Any, mode: str) -> Any:
+def from_target_units(data: Any, mode: str, variable_name: str | None = None) -> Any:
     """
-    Convert data from the units of a unit-only target normalization back to the units of the CRCM files.
+    Convert data from the units of an affine target normalization back to the units of the CRCM files.
 
     Parameters
     ----------
     data : numpy.ndarray or torch.Tensor
         Data in the target units.
     mode : str
-        Unit-only target normalization, ``"celsius"`` or ``"mm_per_day"``.
+        Affine target normalization: ``"celsius"``, ``"mm_per_day"``, or ``"z_score"``.
+    variable_name : str, optional
+        CRCM variable name, required when ``mode == "z_score"``.
 
     Returns
     -------
     numpy.ndarray or torch.Tensor
         Data in the units of the CRCM files.
     """
-    _, scale, shift = _unit_only_normalizations[mode]
+    scale, shift = _affine_params(mode, variable_name)
     return (data - shift) / scale
 
 
@@ -149,7 +186,7 @@ def check_target_normalization(target_normalization: Mapping[str, str]) -> None:
     ----------
     target_normalization : Mapping[str, str]
         Normalization of each CRCM variable, ``"min_max"``, ``"celsius"`` (tas only), ``"mm_per_day"`` (pr only) or
-        ``"z_score"`` (tas only).
+        ``"z_score"`` (any CRCM variable with normalization statistics).
 
     Raises
     ------
@@ -160,11 +197,12 @@ def check_target_normalization(target_normalization: Mapping[str, str]) -> None:
     for variable_name, mode in target_normalization.items():
         if variable_name not in crcm_variables:
             raise ValueError(f"target_normalization has an unknown CRCM variable: {variable_name}")
-        if mode != "min_max" and mode not in _unit_only_normalizations:
+        if mode != "min_max" and not is_unit_only_normalization(mode):
             raise ValueError(f"Unknown target normalization '{mode}' for variable {variable_name}.")
-        if mode in _unit_only_normalizations:
-            if mode == "z_score" and variable_name != "tas":
-                raise ValueError("The 'z_score' target normalization is only available for tas.")
+        if mode == "z_score":
+            if variable_name not in _z_score_normalizations:
+                raise ValueError(f"No z_score normalization statistics available for CRCM variable '{variable_name}'.")
+        elif mode in _unit_only_normalizations:
             required_units = _unit_only_normalizations[mode][0]
             if crcm_variables[variable_name].units != required_units:
                 raise ValueError(

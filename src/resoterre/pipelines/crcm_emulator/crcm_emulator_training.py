@@ -361,28 +361,63 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
         (torch.Tensor, dict[str, torch.Tensor])
             A tuple containing the computed loss and a dictionary of detached scalar metric tensors, left on the
             device to avoid a GPU synchronization per metric (see ``metrics_to_floats``). It contains the total
-            ``loss``, the contribution ``<name>_loss`` of each loss term to it, and the ``<variable>/<name>_loss``
-            of each variable and term in use.
+            ``loss``, the contribution ``<name>_loss`` of each loss term to it, the ``<variable>/<name>_loss`` of each
+            variable and term in use, and (for multi-variable runs) each active variable's weighted contribution
+            ``<variable>/weighted_loss`` to the total loss.
         """
         variables = self.config.data.crcm_variables
         resolved = self.resolved_loss_weights()
         total_weight = sum(weight for weights in resolved.values() for weight in weights.values())
         metrics: dict[str, torch.Tensor] = {}
+        variable_weighted_losses: dict[str, torch.Tensor] = {}
         terms = []
         for name in AVAILABLE_LOSSES:
             weights = torch.tensor([resolved[variable].get(name, 0.0) for variable in variables], device=output.device)
             if not (weights > 0).any():
                 continue
             per_variable = cast(Loss, self.loss_functions[name]).per_variable(output, target_data)
-            for variable, value, weight in zip(variables, per_variable.detach(), weights, strict=True):
+            weighted = per_variable.detach() * weights / total_weight
+            for variable, value, weighted_value, weight in zip(
+                variables, per_variable.detach(), weighted, weights, strict=True
+            ):
                 if weight > 0:
                     metrics[f"{variable}/{name}_loss"] = value
+                    if len(variables) > 1:
+                        variable_weighted_losses[variable] = (
+                            variable_weighted_losses[variable] + weighted_value
+                            if variable in variable_weighted_losses
+                            else weighted_value
+                        )
             term = (per_variable * weights).sum() / total_weight
             metrics[f"{name}_loss"] = term.detach()
             terms.append(term)
+        for variable, weighted_value in variable_weighted_losses.items():
+            metrics[f"{variable}/weighted_loss"] = weighted_value
         loss = torch.stack(terms).sum()
         metrics["loss"] = loss.detach()
         return loss, metrics
+
+    def output_grad_norms(self) -> dict[str, torch.Tensor]:
+        """
+        Compute the L2 gradient norm of the U-Net output layer for each CRCM variable.
+
+        Returns
+        -------
+        dict[str, torch.Tensor]
+            Detached scalar tensors keyed as ``<variable>/output_grad_norm``, or an empty dictionary when output layer
+            gradients are unavailable.
+        """
+        last_op = getattr(self.models["UNet"], "last_operation", None)
+        weight = getattr(last_op, "weight", None)
+        if weight is None or weight.grad is None:
+            return {}
+        variables = self.config.data.crcm_variables
+        grad_sq = weight.grad.detach().flatten(1).square().sum(dim=1)
+        bias = getattr(last_op, "bias", None)
+        if bias is not None and bias.grad is not None:
+            grad_sq = grad_sq + bias.grad.detach().square()
+        norms = grad_sq.sqrt()
+        return {f"{variable}/output_grad_norm": norm for variable, norm in zip(variables, norms, strict=True)}
 
     def forward_batch(self, item: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """
@@ -427,6 +462,7 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
         self.output_training_figures(input_data=input_data, target_data=target_data, output_data=output)
         loss, metrics = self.training_loss_computation(target_data, output)
         loss.backward()
+        metrics.update(self.output_grad_norms())
         self.optimizers["UNet"].step()
         self.metrics.add_concurrent_values(None, metrics_to_floats(metrics))
 

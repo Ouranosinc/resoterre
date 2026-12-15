@@ -44,8 +44,9 @@ class CRCMEmulatorDataConfig(BaseConfig):
     target_normalization : dict[str, Literal["min_max", "celsius", "mm_per_day", "z_score"]]
         How each CRCM variable is scaled as a training target. Variables that are not listed use ``"min_max"``, a
         linear scaling to [-1, 1] over the range of the variable. ``"celsius"`` only converts kelvin to degrees
-        Celsius (tas) and ``"mm_per_day"`` only converts kg m-2 s-1 to mm/day (pr), both without scaling. These two
-        are not compatible with a positive ``loss.default`` or ``loss.variables`` of ``ssim``.
+        Celsius (tas), ``"mm_per_day"`` only converts kg m-2 s-1 to mm/day (pr), and ``"z_score"`` standardizes any
+        CRCM variable using its normalization statistics mean and standard deviation. These three modes are not
+        compatible with a positive ``loss.default`` or ``loss.variables`` of ``ssim``.
     training_periods : dict[str, list[datetime]]
         Named training periods, keyed by a user-chosen label. Each period has the form [start_datetime, end_datetime].
     validation_periods : dict[str, list[datetime]]

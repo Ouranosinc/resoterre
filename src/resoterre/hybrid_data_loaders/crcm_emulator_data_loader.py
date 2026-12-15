@@ -378,7 +378,7 @@ class CRCMEmulatorDataset(td.Dataset):  # type: ignore[misc]
             crcm_data = xarray_variable.isel(time=crcm_idx).values
             mode = self.target_normalization.get(variable_name)
             if self.normalize and is_unit_only_normalization(mode):
-                crcm_data = to_target_units(crcm_data, str(mode))
+                crcm_data = to_target_units(crcm_data, str(mode), variable_name=variable_name)
             elif self.normalize:
                 crcm_data = normalize(
                     crcm_data,

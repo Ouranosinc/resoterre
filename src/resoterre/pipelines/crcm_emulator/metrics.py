@@ -73,7 +73,7 @@ def denormalize_crcm(
         variable = crcm_variables[variable_name]
         mode = None if target_normalization is None else target_normalization.get(variable_name)
         if mode is not None and is_unit_only_normalization(mode):
-            channels.append(from_target_units(data[:, i], mode))
+            channels.append(from_target_units(data[:, i], mode, variable_name=variable_name))
             continue
         if variable.normalize_min is None or variable.normalize_max is None:
             raise ValueError(f"Variable {variable_name} has no normalize_min and normalize_max.")
@@ -1133,7 +1133,8 @@ def reducer_for_key(key: str, configs: Mapping[str, BaseMetricConfig]) -> Metric
     """
     if key in configs:
         return reducer_for_metric(configs[key])
-    if key.rsplit("/", 1)[-1] in LOSS_METRIC_NAMES:
+    suffix = key.rsplit("/", 1)[-1]
+    if suffix in LOSS_METRIC_NAMES or suffix == "weighted_loss":
         return SAMPLE_MEAN_REDUCER
     return BATCH_MEAN_REDUCER
 
