@@ -1,4 +1,106 @@
+import numpy as np
+import pytest
+import torch
+
 from resoterre.data_management import data_io
+
+
+class TestSampleReservoir:
+    def test_numpy_initialization(self):
+        reservoir = data_io.SampleReservoir(shape=(100,), seed=42, dtype=np.float32)
+        assert isinstance(reservoir.reservoir, np.ndarray)
+        assert reservoir.size == 0
+        assert reservoir.n_seen == 0
+        assert reservoir.full is False
+
+    def test_torch_initialization(self):
+        reservoir = data_io.SampleReservoir(shape=(100,), seed=42, dtype=torch.float32)
+        assert isinstance(reservoir.reservoir, torch.Tensor)
+        assert reservoir.reservoir.device == torch.device("cpu")
+        assert reservoir.size == 0
+        assert reservoir.n_seen == 0
+        assert reservoir.full is False
+
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
+    def test_torch_gpu_initialization(self):
+        reservoir = data_io.SampleReservoir(shape=(100,), seed=42, dtype=torch.float32, device="cuda")
+        assert isinstance(reservoir.reservoir, torch.Tensor)
+        assert reservoir.reservoir.device.type == "cuda"
+        assert reservoir.size == 0
+        assert reservoir.n_seen == 0
+        assert reservoir.full is False
+
+    def test_access_empty_sample(self):
+        reservoir = data_io.SampleReservoir(shape=(100,), seed=42, dtype=np.float32)
+        with pytest.raises(AttributeError):
+            _ = reservoir.samples
+
+    def test_update_one_numpy_batch_smaller_than_capacity(self):
+        reservoir = data_io.SampleReservoir(shape=(100,), seed=42, dtype=np.float32)
+        batch = np.random.rand(10).astype(np.float32)
+        reservoir.update(batch)
+        assert reservoir.size == 10
+        assert reservoir.n_seen == 10
+        assert reservoir.full is False
+        np.testing.assert_allclose(batch.mean(), reservoir.samples.mean(), rtol=1e-2, atol=1e-2)
+
+    def test_update_one_torch_batch_smaller_than_capacity(self):
+        reservoir = data_io.SampleReservoir(shape=(100,), seed=42, dtype=torch.float32)
+        batch = torch.rand(10, dtype=torch.float32)
+        reservoir.update(batch)
+        assert reservoir.size == 10
+        assert reservoir.n_seen == 10
+        assert reservoir.full is False
+        assert batch.mean() == reservoir.samples.mean()
+
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
+    def test_update_one_gpu_torch_batch_smaller_than_capacity(self):
+        reservoir = data_io.SampleReservoir(shape=(100,), seed=42, dtype=torch.float32, device="cuda")
+        batch = torch.rand(10, dtype=torch.float32, device="cuda")
+        reservoir.update(batch)
+        assert reservoir.size == 10
+        assert reservoir.n_seen == 10
+        assert reservoir.full is False
+        torch.testing.assert_close(batch.mean(), reservoir.samples.mean())
+
+    def test_update_one_numpy_batch_larger_than_capacity(self):
+        reservoir = data_io.SampleReservoir(shape=(1000,), seed=42, dtype=np.float32)
+        batch = np.random.rand(1010).astype(np.float32)
+        reservoir.update(batch)
+        assert reservoir.size == 1000
+        assert reservoir.n_seen == 1010
+        assert reservoir.full is True
+        np.testing.assert_allclose(batch.mean(), reservoir.samples.mean(), rtol=1e-2, atol=1e-2)
+
+    def test_update_one_torch_batch_larger_than_capacity(self):
+        reservoir = data_io.SampleReservoir(shape=(1000,), seed=42, dtype=torch.float32)
+        batch = torch.rand(1010, dtype=torch.float32)
+        reservoir.update(batch)
+        assert reservoir.size == 1000
+        assert reservoir.n_seen == 1010
+        assert reservoir.full is True
+        torch.testing.assert_close(batch.mean(), reservoir.samples.mean(), rtol=1e-2, atol=1e-2)
+
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
+    def test_update_one_gpu_torch_batch_larger_than_capacity_reservoir_on_cpu(self):
+        reservoir = data_io.SampleReservoir(shape=(1000,), seed=42, dtype=torch.float32)
+        batch = torch.rand(10000, dtype=torch.float32, device="cuda")
+        reservoir.update(batch)
+        assert reservoir.size == 1000
+        assert reservoir.n_seen == 10000
+        assert reservoir.full is True
+        torch.testing.assert_close(batch.cpu().mean(), reservoir.samples.mean(), rtol=1e-2, atol=1e-2)
+
+    def test_update_multiple_batches(self):
+        reservoir = data_io.SampleReservoir(shape=(9997,), seed=42, dtype=np.float32)
+        for i in range(1, 1001):
+            batch = np.ones(100).astype(np.float32) * i
+            reservoir.update(batch)
+        assert reservoir.size == 9997
+        assert reservoir.n_seen == 100 * 1000
+        assert reservoir.full is True
+        np.testing.assert_allclose(reservoir.samples.mean(), 500.5, rtol=1e-2, atol=5.0)
+        np.testing.assert_allclose(np.quantile(reservoir.samples, 0.95), 950, rtol=1e-2, atol=5.0)
 
 
 def test_sample_chunk_size_01():

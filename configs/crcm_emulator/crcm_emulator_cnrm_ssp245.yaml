@@ -183,7 +183,7 @@ inference:
     - {name: wasserstein_distance}
     - {name: bias_map, plot: *default_plot}
     - {name: mean_bias}
-    - {name: spatio_temporal_distribution, plot: *violin_plot}
+    - {name: spatio_temporal_distribution, reservoir_size: 1000, plot: *violin_plot}
 
 debug:
   crcm_figures:

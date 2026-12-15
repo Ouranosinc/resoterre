@@ -177,25 +177,15 @@ class SpatioTemporalDistributionConfig(BaseMetricConfig):
     Spatio-temporal distribution metric configuration.
 
     See BaseMetricConfig for shared attributes.
-    """
-
-    name: Literal["spatio_temporal_distribution"] = "spatio_temporal_distribution"
-
-
-class TemporalQuantileBiasMapConfig(BaseMetricConfig):
-    """
-    Temporal quantile bias map metric configuration.
-
-    See BaseMetricConfig for shared attributes.
 
     Attributes
     ----------
-    quantile : float
-        Quantile to compute the metric for.
+    reservoir_size : int
+        Size of the reservoir for the sampling.
     """
 
-    name: Literal["temporal_quantile_bias_map"] = "temporal_quantile_bias_map"
-    quantile: float
+    name: Literal["spatio_temporal_distribution"] = "spatio_temporal_distribution"
+    reservoir_size: int
 
 
 class TemporalQuantileBiasConfig(BaseMetricConfig):
@@ -206,9 +196,31 @@ class TemporalQuantileBiasConfig(BaseMetricConfig):
 
     Attributes
     ----------
+    reservoir_size : int
+        Size of the reservoir for the sampling.
     quantile : float
         Quantile to compute the metric for.
     """
 
     name: Literal["temporal_quantile_bias"] = "temporal_quantile_bias"
+    reservoir_size: int
+    quantile: float
+
+
+class TemporalQuantileBiasMapConfig(BaseMetricConfig):
+    """
+    Temporal quantile bias map metric configuration.
+
+    See BaseMetricConfig for shared attributes.
+
+    Attributes
+    ----------
+    reservoir_size : int
+        Size of the reservoir for the sampling.
+    quantile : float
+        Quantile to compute the metric for.
+    """
+
+    name: Literal["temporal_quantile_bias_map"] = "temporal_quantile_bias_map"
+    reservoir_size: int
     quantile: float

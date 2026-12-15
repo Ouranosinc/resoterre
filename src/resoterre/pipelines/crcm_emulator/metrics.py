@@ -29,9 +29,9 @@ from typing import Any, Protocol
 
 import numpy as np
 import torch
-from fastdigest import TDigest
 
 from resoterre.config import BaseMetricConfig
+from resoterre.data_management.data_io import SampleReservoir
 from resoterre.datasets.crcm.crcm_variables import crcm_variables, from_target_units, is_unit_only_normalization
 from resoterre.pipelines.crcm_emulator.losses import LOSS_METRIC_NAMES
 
@@ -148,7 +148,7 @@ def per_variable_metrics(config: BaseMetricConfig, values: Any, variable_names: 
     if isinstance(values, (float, int)):
         values = np.array([values])
     if isinstance(values, tuple):
-        # Currently this only happens with TDigest objects.
+        # Currently this only happens with (torch.Tensor, torch.Tensor).
         per_variable_dict = {}
         for item in values:
             item_dict = {
@@ -158,9 +158,9 @@ def per_variable_metrics(config: BaseMetricConfig, values: Any, variable_names: 
             }
             for key, value in item_dict.items():
                 if key not in per_variable_dict:
-                    per_variable_dict[key] = [np.array(value, dtype=object, ndmin=1)]
+                    per_variable_dict[key] = [np.array(value, ndmin=1)]
                 else:
-                    per_variable_dict[key].append(np.array(value, dtype=object, ndmin=1))
+                    per_variable_dict[key].append(np.array(value, ndmin=1))
         return {key: tuple(values) for key, values in per_variable_dict.items()}
     return {
         f"{config.unique_string(variable_name)}": value
@@ -493,147 +493,160 @@ class ExtremumReducer:
         return value
 
 
-class TDigestBaseReducer:
-    """Update TDigest batches."""
+class SampleReservoirReducer:
+    """
+    Update sample reservoir batches.
+
+    Parameters
+    ----------
+    reservoir_size : int
+        Maximum number of samples to store in the reservoir.
+    """
+
+    def __init__(self, reservoir_size: int):
+        self.reservoir_size = reservoir_size
 
     def accumulate(
-        self, state: ReducerState | None, batch_value: tuple[np.ndarray, np.ndarray], batch_size: int
+        self,
+        state: ReducerState | None,
+        batch_value: tuple[torch.Tensor, torch.Tensor], batch_size: int
     ) -> ReducerState:
         """
-        Add a batch value to the running total.
+        Update the sample reservoir with the current batch.
 
         Parameters
         ----------
         state : ReducerState or None
-            Current total and placeholder weight, or ``None`` for the first batch.
-        batch_value : tuple[np.ndarray, np.ndarray]
-            Tuple of target and output TDigest arrays for this batch.
+            Current reservoirs and placeholder weight, or ``None`` for the first batch.
+        batch_value : tuple[torch.Tensor, torch.Tensor]
+            Target and output data for this batch.
         batch_size : int
             Number of samples in the batch; not used by this reducer.
 
         Returns
         -------
         ReducerState
-            Updated total and placeholder weight.
+            Updated reservoirs and placeholder weight.
         """
         if state is None:
-            return batch_value, 1.0
-        updated_metric = (
-            np.empty_like(batch_value[0], dtype=object),
-            np.empty_like(batch_value[1], dtype=object),
-        )
-        for index, _ in np.ndenumerate(batch_value[0]):
-            updated_metric[0][index] = state[0][0][index].merge(batch_value[0][index])
-            updated_metric[1][index] = state[0][1][index].merge(batch_value[1][index])
-        return updated_metric, 1.0
+            target_reservoir = SampleReservoir(
+                (self.reservoir_size,) + batch_value[0].shape[1:], dtype=torch.float32, seed=42, device="cpu")
+            output_reservoir = SampleReservoir(
+                (self.reservoir_size,) + batch_value[1].shape[1:], dtype=torch.float32, seed=42, device="cpu")
+        else:
+            target_reservoir, output_reservoir = state[0]
+        new_target, new_output = batch_value
+        target_reservoir.update(new_target)
+        output_reservoir.update(new_output)
+        return (target_reservoir, output_reservoir), 1.0
 
-    def finalize(self, state: ReducerState) -> Any:
+    def finalize(self, state: ReducerState) -> tuple[torch.Tensor, torch.Tensor]:
         """
-        Convert accumulated state into the final metric value.
+        Finalize the sample reservoir and return the stored samples.
 
         Parameters
         ----------
         state : ReducerState
-            Accumulated value and weight.
+            Current reservoirs and placeholder weight.
 
         Returns
         -------
-        Any
-            Final metric value.
+        tuple[torch.Tensor, torch.Tensor]
+            Target and output samples from the reservoir.
         """
         return state[0]
 
 
-class TDigestSpatialAverageReducer(TDigestBaseReducer):
-    """Update TDigest batches and compute spatial average."""
-
-    def finalize(self, state: ReducerState) -> tuple[np.ndarray, np.ndarray]:
-        """
-        Return the accumulated spatial average.
-
-        Parameters
-        ----------
-        state : ReducerState
-            Accumulated value and weight.
-
-        Returns
-        -------
-        tuple[np.ndarray, np.ndarray]
-            Spatial average computed from the accumulated TDigest states.
-        """
-        target_tdigests = state[0][0].reshape(state[0][0].shape[0], -1)
-        output_tdigests = state[0][1].reshape(state[0][1].shape[0], -1)
-        target_merged = np.empty(target_tdigests.shape[0], dtype=object)
-        output_merged = np.empty(output_tdigests.shape[0], dtype=object)
-        for i in range(target_tdigests.shape[0]):
-            target_result = target_tdigests[i, 0].copy()
-            for tdigest in target_tdigests[i, 1:]:
-                target_result.merge_inplace(tdigest)
-            target_merged[i] = target_result
-            output_result = output_tdigests[i, 0].copy()
-            for tdigest in output_tdigests[i, 1:]:
-                output_result.merge_inplace(tdigest)
-            output_merged[i] = output_result
-        return target_merged, output_merged
-
-
-class TDigestMapReducer(TDigestBaseReducer):
+class SampleReservoirQuantileBiasMapReducer(SampleReservoirReducer):
     """
-    Update TDigest batches for maps.
+    Sample reservoir reducer for quantile bias maps.
 
     Parameters
     ----------
+    reservoir_size : int
+        Maximum number of samples to store in the reservoir.
     quantile : float
-        Quantile to compute, e.g., 0.5 for the median.
+        Quantile to compute for the bias map.
     """
-
-    def __init__(self, quantile: float) -> None:
+    def __init__(self, reservoir_size: int, quantile: float):
+        super().__init__(reservoir_size)
         self.quantile = quantile
 
     def finalize(self, state: ReducerState) -> torch.Tensor:
         """
-        Return the accumulated total.
+        Finalize the sample reservoir and compute the quantile bias map.
 
         Parameters
         ----------
         state : ReducerState
-            Accumulated total and placeholder weight.
+            Current reservoirs and placeholder weight.
 
         Returns
         -------
         torch.Tensor
-            Quantile bias computed from the accumulated TDigest states.
+            Quantile bias map computed as the difference between output and target quantiles.
         """
-        target_quantile_values = np.empty_like(state[0][0], dtype=float)
-        output_quantile_values = np.empty_like(state[0][1], dtype=float)
-        for index, _ in np.ndenumerate(state[0][0]):
-            target_quantile_values[index] = state[0][0][index].quantile(self.quantile)
-            output_quantile_values[index] = state[0][1][index].quantile(self.quantile)
-        quantile_bias = output_quantile_values - target_quantile_values
-        return torch.from_numpy(quantile_bias.astype(np.float32))
+        target_reservoir, output_reservoir = state[0]
+        target_quantile = torch.quantile(target_reservoir.samples, dim=0, q=self.quantile)
+        output_quantile = torch.quantile(output_reservoir.samples, dim=0, q=self.quantile)
+        return output_quantile - target_quantile
 
 
-class TDigestReducer(TDigestMapReducer):
-    """Update TDigest batches."""
+class SampleReservoirQuantileBiasReducer(SampleReservoirReducer):
+    """
+    Sample reservoir reducer for quantile bias.
+
+    Parameters
+    ----------
+    reservoir_size : int
+        Maximum number of samples to store in the reservoir.
+    quantile : float
+        Quantile to compute for the bias.
+    """
+    def __init__(self, reservoir_size: int, quantile: float):
+        super().__init__(reservoir_size)
+        self.quantile = quantile
 
     def finalize(self, state: ReducerState) -> torch.Tensor:
         """
-        Return the accumulated total.
+        Finalize the sample reservoir and compute the quantile bias.
 
         Parameters
         ----------
         state : ReducerState
-            Accumulated total and placeholder weight.
+            Current reservoirs and placeholder weight.
 
         Returns
         -------
         torch.Tensor
-            Quantile bias computed from the accumulated TDigest states.
+            Quantile bias computed as the mean difference between output and target quantiles.
         """
-        quantile_bias_map = super().finalize(state)
-        # Average over the last two dimensions to get a single bias per variable.
-        quantile_bias = quantile_bias_map.mean(-2).mean(-1)
-        return quantile_bias
+        target_reservoir, output_reservoir = state[0]
+        target_quantile = torch.quantile(target_reservoir.samples, dim=0, q=self.quantile)
+        output_quantile = torch.quantile(output_reservoir.samples, dim=0, q=self.quantile)
+        return (output_quantile - target_quantile).mean(dim=tuple(range(1, output_quantile.ndim)))
+
+
+class SampleReservoirDistributionReducer(SampleReservoirReducer):
+    """Sample reservoir reducer for target and output distributions."""
+    def finalize(self, state: ReducerState) -> torch.Tensor:
+        """
+        Finalize the sample reservoir and compute the target and output distributions.
+
+        Parameters
+        ----------
+        state : ReducerState
+            Current reservoirs and placeholder weight.
+
+        Returns
+        -------
+        torch.Tensor
+            Stacked target and output distributions.
+        """
+        target_reservoir, output_reservoir = state[0]
+        target_distribution = target_reservoir.samples.movedim(1, 0).flatten(1)
+        output_distribution = output_reservoir.samples.movedim(1, 0).flatten(1)
+        return torch.stack([target_distribution, output_distribution], dim=1)
 
 
 BATCH_MEAN_REDUCER = BatchMeanReducer()
@@ -963,54 +976,31 @@ class MeanBias(Metric):
         return (per_image_and_variable(output) - per_image_and_variable(target_data)).mean(dim=-1).mean(dim=0)
 
 
-class TDigestMetric(Metric):
+class SampleReservoirMetric(Metric):
     """
-    Base TDigest metric.
+    Sample reservoir metric.
 
     Notes
     -----
-    Tracks TDigest objects to allow computation of distribution properties and sampling on the consolidated data.
+    Tracks a sample reservoir to allow computation of statistics on a fixed-size sample of the data.
     """
 
-    name = "tdigest"
+    name = "sample_reservoir"
     allow_per_batch_evaluation = False
-    shared_running_state_name = "_tdigest"
-    reducer = TDigestBaseReducer()
 
-    def __init__(self) -> None:
+    def __init__(self, reservoir_size: int) -> None:
+        self.reservoir_size = reservoir_size
+        self.shared_running_state_name = f"_reservoir_{reservoir_size}"
+        self.reducer = SampleReservoirReducer(reservoir_size=reservoir_size)
         Metric.__init__(self)
 
-    def __call__(self, target_data: torch.Tensor, output: torch.Tensor) -> tuple[np.ndarray, np.ndarray]:
-        """
-        Compute the metric.
-
-        Parameters
-        ----------
-        target_data : torch.Tensor
-            The ground truth data.
-        output : torch.Tensor
-            The model output data.
-
-        Returns
-        -------
-        tuple[np.ndarray, np.ndarray]
-            First element: TDigest of target data.
-            Second element: TDigest of output data.
-        """
-        target_tdigest_array = np.empty(output.shape[1:], dtype=object)
-        output_tdigest_array = np.empty(output.shape[1:], dtype=object)
-        for index, _ in np.ndenumerate(target_tdigest_array):
-            target_tdigest_array[index] = TDigest(max_centroids=1000)
-            target_tdigest_array[index].batch_update(target_data[:, index[0], index[1], index[2]].cpu().numpy())
-        for index, _ in np.ndenumerate(output_tdigest_array):
-            output_tdigest_array[index] = TDigest(max_centroids=1000)
-            output_tdigest_array[index].batch_update(output[:, index[0], index[1], index[2]].cpu().numpy())
-        return target_tdigest_array, output_tdigest_array
+    def __call__(self, target_data: torch.Tensor, output: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        return target_data, output
 
 
-class TemporalQuantileBiasMap(Metric):
+class TemporalQuantileBiasMap(SampleReservoirMetric):
     """
-    Temporal quantile bias map between the target and the output.
+    Temporal quantile bias map between the output and the target.
 
     Parameters
     ----------
@@ -1024,43 +1014,16 @@ class TemporalQuantileBiasMap(Metric):
 
     name = "temporal_quantile_bias_map"
     allow_per_batch_evaluation = False
-    shared_running_state_name = "_tdigest"
 
-    def __init__(self, quantile: float):
+    def __init__(self, reservoir_size: int, quantile: float) -> None:
+        SampleReservoirMetric.__init__(self, reservoir_size=reservoir_size)
         self.quantile = quantile
-        self.reducer = TDigestMapReducer(quantile=quantile)
-
-    def __call__(self, target_data: torch.Tensor, output: torch.Tensor) -> tuple[np.ndarray, np.ndarray]:
-        """
-        Compute the metric.
-
-        Parameters
-        ----------
-        target_data : torch.Tensor
-            The ground truth data.
-        output : torch.Tensor
-            The model output data.
-
-        Returns
-        -------
-        tuple[np.ndarray, np.ndarray]
-            First element: TDigest of target data.
-            Second element: TDigest of output data.
-        """
-        target_tdigest_array = np.empty(output.shape[1:], dtype=object)
-        output_tdigest_array = np.empty(output.shape[1:], dtype=object)
-        for index, _ in np.ndenumerate(target_tdigest_array):
-            target_tdigest_array[index] = TDigest(max_centroids=1000)
-            target_tdigest_array[index].batch_update(target_data[:, index[0], index[1], index[2]].cpu().numpy())
-        for index, _ in np.ndenumerate(output_tdigest_array):
-            output_tdigest_array[index] = TDigest(max_centroids=1000)
-            output_tdigest_array[index].batch_update(output[:, index[0], index[1], index[2]].cpu().numpy())
-        return target_tdigest_array, output_tdigest_array
+        self.reducer = SampleReservoirQuantileBiasMapReducer(reservoir_size=reservoir_size, quantile=quantile)
 
 
-class TemporalQuantileBias(TemporalQuantileBiasMap):
+class TemporalQuantileBias(SampleReservoirMetric):
     """
-    Temporal quantile bias between the target and the output.
+    Temporal quantile bias between the output and the target.
 
     Parameters
     ----------
@@ -1074,34 +1037,22 @@ class TemporalQuantileBias(TemporalQuantileBiasMap):
 
     name = "temporal_quantile_bias"
     allow_per_batch_evaluation = False
-    shared_running_state_name = "_tdigest"
 
-    def __init__(self, quantile: float):
+    def __init__(self, reservoir_size: int, quantile: float) -> None:
+        SampleReservoirMetric.__init__(self, reservoir_size=reservoir_size)
         self.quantile = quantile
-        self.reducer = TDigestReducer(quantile=quantile)
+        self.reducer = SampleReservoirQuantileBiasReducer(reservoir_size=reservoir_size, quantile=quantile)
 
 
-class SpatioTemporalDistribution(TDigestMetric):
-    """
-    Spatio-temporal distribution of the target and the output.
-
-    Notes
-    -----
-    Computed on the pixel values of each image of each variable, then averaged over the batch, which leaves one value
-    per variable.
-    It only compares the distributions of the values (e.g. of the temperatures), not their spatial arrangement. With
-    the same number of pixels on both sides, it is the mean absolute difference between the sorted values. It has the
-    units of the variable, and is 0 for identical distributions.
-
-    Tracks TDigest objects to allow computation of temporal quantiles on the consolidated data.
-    """
+class SpatioTemporalDistribution(SampleReservoirMetric):
+    """Spatio-temporal distribution between the output and the target."""
 
     name = "spatio_temporal_distribution"
     allow_per_batch_evaluation = False
-    shared_running_state_name = "_tdigest"
 
-    def __init__(self) -> None:
-        self.reducer = TDigestSpatialAverageReducer()
+    def __init__(self, reservoir_size: int) -> None:
+        SampleReservoirMetric.__init__(self, reservoir_size=reservoir_size)
+        self.reducer = SampleReservoirDistributionReducer(reservoir_size=reservoir_size)
 
 
 class CCC(Metric):
@@ -1203,8 +1154,9 @@ AVAILABLE_METRICS: dict[str, type[Metric]] = {
     MeanBias.name: MeanBias,
     DaysAboveThreshold.name: DaysAboveThreshold,
     DaysAboveThresholdMap.name: DaysAboveThresholdMap,
-    TemporalQuantileBias.name: TemporalQuantileBias,
+    SpatioTemporalDistribution.name: SpatioTemporalDistribution,
     TemporalQuantileBiasMap.name: TemporalQuantileBiasMap,
+    TemporalQuantileBias.name: TemporalQuantileBias,
 }
 
 
@@ -1327,6 +1279,7 @@ def running_consolidation(
     for key, batch_metric_object in metrics.items():
         if isinstance(batch_metric_object, str):
             # This key refers to a shared running state, this shared state will be updated by its key
+            running_metrics[key] = batch_metric_object
             continue
         reducer = reducer_for_key(key, configs)
         running_metrics[key] = reducer.accumulate(running_metrics.get(key, None), batch_metric_object, batch_size)
@@ -1364,7 +1317,7 @@ def consolidation(
         if isinstance(value, torch.Tensor):
             value = value.cpu()
         # Convert the value to a Python scalar if it is a single-element.
-        results[key] = value.item() if math.prod(value.shape) == 1 else value
+        results[key] = value.item() if (hasattr(value, "shape") and math.prod(value.shape) == 1) else value
 
     # Update keys that are not yet per variable
     if list_of_variables is None:

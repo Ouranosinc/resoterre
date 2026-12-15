@@ -4,7 +4,6 @@ from typing import Any
 
 import matplotlib.pyplot as plt
 import numpy as np
-from fastdigest import TDigest
 
 
 def set_violin_properties(
@@ -53,7 +52,7 @@ def set_violin_properties(
 
 def plot_violin(
     ax: plt.Axes,
-    data: np.ndarray | TDigest,
+    data: np.ndarray,
     positions: list[float],
     widths: float = 0.4,
     side: str = "both",
@@ -61,7 +60,6 @@ def plot_violin(
     alpha: float = 1.0,
     fixed_min: float | None = None,
     fixed_max: float | None = None,
-    tdigest_sample_size: int = 500000,
 ) -> Any:
     """
     Plot a single violin plot on the given axis.
@@ -70,8 +68,8 @@ def plot_violin(
     ----------
     ax : plt.Axes
         The axis to plot the violin on.
-    data : np.ndarray | TDigest
-        The data to plot. Can be a NumPy array or a TDigest object.
+    data : np.ndarray
+        The data to plot.
     positions : list[float]
         Positions of the violins on the x-axis.
     widths : float
@@ -86,20 +84,12 @@ def plot_violin(
         Fixed minimum value for the violin, by default None.
     fixed_max : float, optional
         Fixed maximum value for the violin, by default None.
-    tdigest_sample_size : int
-        Sample size to use if data is a TDigest.
 
     Returns
     -------
     Any
         The violin plot object returned by `ax.violinplot`.
     """
-    if isinstance(data, TDigest):
-        if fixed_min is None:
-            fixed_min = data.min()
-        if fixed_max is None:
-            fixed_max = data.max()
-        data = np.asarray(data.quantile_vec((np.arange(tdigest_sample_size) + 0.5) / tdigest_sample_size))
     violin = ax.violinplot([data], positions=positions, widths=widths, side=side, showextrema=True)
     set_violin_properties(violin, color, alpha, fixed_min=fixed_min, fixed_max=fixed_max)
     return violin

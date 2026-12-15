@@ -85,8 +85,8 @@ def _baseline(
                 DaysAboveThresholdConfig(threshold=31.0, days_per_year=6.0),
                 DaysAboveThresholdMapConfig(threshold=31.0, days_per_year=6.0),
                 MeanBiasConfig(),
-                TemporalQuantileBiasConfig(quantile=0.75),
-                TemporalQuantileBiasMapConfig(quantile=0.75),
+                TemporalQuantileBiasConfig(reservoir_size=1000, quantile=0.75),
+                TemporalQuantileBiasMapConfig(reservoir_size=1000, quantile=0.75),
             ]
         ),
     )
@@ -141,16 +141,16 @@ def test_evaluate_quantile_metrics_use_config(tmp_path: Path, monkeypatch: pytes
     baseline = _baseline(tmp_path, monkeypatch, computed_days=[1, 2, 3, 4, 5])
     results = baseline.evaluate(
         [
-            TemporalQuantileBiasMapConfig(quantile=0.75),
-            TemporalQuantileBiasConfig(quantile=0.75),
+            TemporalQuantileBiasMapConfig(reservoir_size=1000, quantile=0.75),
+            TemporalQuantileBiasConfig(reservoir_size=1000, quantile=0.75),
         ],
         split="test",
     )
     torch.testing.assert_close(
-        results["tas/temporal_quantile_bias_map_quantile_0p75_test"],
+        results["tas/temporal_quantile_bias_map_reservoir_size_1000_quantile_0p75_test"],
         torch.full((TILE_SIZE, TILE_SIZE), -2.5),
     )
-    assert results["tas/temporal_quantile_bias_quantile_0p75_test"] == pytest.approx(-2.5)
+    assert results["tas/temporal_quantile_bias_reservoir_size_1000_quantile_0p75_test"] == pytest.approx(-2.5)
 
 
 def test_save_and_load_results_drops_non_single_valued(tmp_path, monkeypatch):

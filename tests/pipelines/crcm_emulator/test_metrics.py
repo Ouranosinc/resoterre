@@ -12,9 +12,12 @@ from resoterre.config.metrics import (
     CCCConfig,
     MeanBiasConfig,
     RMSEConfig,
+    SpatioTemporalDistributionConfig,
     TemporalQuantileBiasConfig,
+    TemporalQuantileBiasMapConfig,
 )
 from resoterre.config.metrics_climate import DaysAboveThresholdConfig, DaysAboveThresholdMapConfig
+from resoterre.data_management.data_io import SampleReservoir
 from resoterre.datasets.crcm.crcm_variables import (
     check_target_normalization,
     crcm_variables,
@@ -372,48 +375,117 @@ def test_mean_bias_consolidate():
 
 
 def test_temporal_quantile_bias():
-    metric = metrics.TemporalQuantileBias(quantile=0.95)
+    metric = metrics.TemporalQuantileBias(reservoir_size=100, quantile=0.95)
     assert metric.name == "temporal_quantile_bias"
     target = torch.tensor(np.arange(128 * 3 * 2 * 2).reshape(128, 3, 2, 2), dtype=torch.float32)
     output = target + 10.0  # output bias of 10.0 everywhere
-    target_metric_result, output_metric_result = metric(target, output)
-    assert target_metric_result.shape == (3, 2, 2)
-    assert isinstance(target_metric_result, np.ndarray)
-    assert isinstance(target_metric_result[0, 0, 0], TDigest)
-    assert target_metric_result[0, 0, 0].quantile(0.5) == pytest.approx(762.0, rel=1e-5)
-    assert target_metric_result[0, 0, 0].quantile(0.95) == pytest.approx(1447.8, rel=1e-5)
-    assert output_metric_result.shape == (3, 2, 2)
-    assert isinstance(output_metric_result, np.ndarray)
-    assert isinstance(output_metric_result[0, 0, 0], TDigest)
-    assert output_metric_result[0, 0, 0].quantile(0.5) == pytest.approx(772.0, rel=1e-5)
-    assert output_metric_result[0, 0, 0].quantile(0.95) == pytest.approx(1457.8, rel=1e-5)
+    target_batch, output_batch = metric(target, output)
+    torch.testing.assert_close(target_batch, target)
+    torch.testing.assert_close(output_batch, output)
 
 
 def test_temporal_quantile_bias_consolidate():
-    metric = metrics.TemporalQuantileBias(quantile=0.95)
+    metric = metrics.TemporalQuantileBias(reservoir_size=100, quantile=0.95)
     target = torch.tensor(np.arange(128 * 3 * 2 * 2).reshape(128, 3, 2, 2), dtype=torch.float32)
     output = target + 10.0  # output bias of 10.0 everywhere
     metric_results = metric(target, output)
-    config = TemporalQuantileBiasConfig(quantile=0.95)
-    assert config.unique_string() == "temporal_quantile_bias_quantile_0p95"
+    config = TemporalQuantileBiasConfig(reservoir_size=100, quantile=0.95)
+    assert config.unique_string() == "temporal_quantile_bias_reservoir_size_100_quantile_0p95"
     key = config.unique_string("pr")
-    assert key == "pr/temporal_quantile_bias_quantile_0p95"
+    assert key == "pr/temporal_quantile_bias_reservoir_size_100_quantile_0p95"
     running_metrics: dict[str, tuple[torch.Tensor, float]] = {}
     metrics.running_consolidation(running_metrics, {key: metric_results}, {key: config}, batch_size=target.shape[0])
     assert len(running_metrics[key]) == 2  # (value, weight)
-    assert len(running_metrics[key][0]) == 2  # (np.ndarray[TDigest], np.ndarray[TDigest])
-    assert running_metrics[key][0][0][0, 0, 0].quantile(0.5) == pytest.approx(762.0, rel=1e-5)
-    assert running_metrics[key][0][0][0, 0, 0].quantile(0.95) == pytest.approx(1447.8, rel=1e-5)
+    assert len(running_metrics[key][0]) == 2  # (SampleReservoir, SampleReservoir)
+    assert isinstance(running_metrics[key][0][0], SampleReservoir)
+    assert isinstance(running_metrics[key][0][1], SampleReservoir)
+    assert isinstance(running_metrics[key][0][0].reservoir, torch.Tensor)
+    assert running_metrics[key][0][0].n_seen == 128
+    torch.testing.assert_close(
+        torch.quantile(running_metrics[key][0][0].samples, dim=0, q=0.5)[0, 0, 0],
+        torch.tensor(750.0),
+        rtol=1e-2, atol=1.0
+    )
+    torch.testing.assert_close(
+        torch.quantile(running_metrics[key][0][0].samples, dim=0, q=0.95)[0, 0, 0],
+        torch.tensor(1428.0),
+        rtol=1e-2, atol=1.0
+    )
+    target = target + 100.0
+    output = target + 10.0
+    metric_results = metric(target, output)
+    metrics.running_consolidation(running_metrics, {key: metric_results}, {key: config}, batch_size=target.shape[0])
+    torch.testing.assert_close(
+        torch.quantile(running_metrics[key][0][0].samples, dim=0, q=0.5)[0, 0, 0],
+        torch.tensor(762.0),
+        rtol=1e-2, atol=1.0
+    )
+    torch.testing.assert_close(
+        torch.quantile(running_metrics[key][0][0].samples, dim=0, q=0.95)[0, 0, 0],
+        torch.tensor(1457.7999),
+        rtol=1e-2, atol=1.0
+    )
+    assert running_metrics[key][1] == 1.0
+    consolidate_result = metrics.consolidation(running_metrics, {key: config})
+    torch.testing.assert_close(consolidate_result[key][0], torch.tensor(10.0), rtol=1e-2, atol=1e-1)
+
+
+def test_temporal_quantile_estimate_bias_map():
+    metric = metrics.TemporalQuantileBiasMap(reservoir_size=100, quantile=0.95)
+    assert metric.name == "temporal_quantile_bias_map"
+    target = torch.tensor(np.arange(128 * 3 * 2 * 2).reshape(128, 3, 2, 2), dtype=torch.float32)
+    output = target + 10.0  # output bias of 10.0 everywhere
+    target_batch, output_batch = metric(target, output)
+    torch.testing.assert_close(target_batch, target)
+    torch.testing.assert_close(output_batch, output)
+
+
+def test_temporal_quantile_estimate_bias_map_consolidate():
+    metric = metrics.TemporalQuantileBiasMap(reservoir_size=100, quantile=0.95)
+    assert metric.name == "temporal_quantile_bias_map"
+    target = torch.tensor(np.arange(128 * 3 * 2 * 2).reshape(128, 3, 2, 2), dtype=torch.float32)
+    output = target + 10.0  # output bias of 10.0 everywhere
+    metric_results = metric(target, output)
+    config = TemporalQuantileBiasMapConfig(reservoir_size=100, quantile=0.95)
+    assert config.unique_string() == "temporal_quantile_bias_map_reservoir_size_100_quantile_0p95"
+    key = config.unique_string("pr")
+    assert key == "pr/temporal_quantile_bias_map_reservoir_size_100_quantile_0p95"
+    running_metrics: dict[str, tuple[torch.Tensor, float]] = {}
+    metrics.running_consolidation(running_metrics, {key: metric_results}, {key: config}, batch_size=target.shape[0])
+    assert len(running_metrics[key]) == 2  # (value, weight)
+    assert len(running_metrics[key][0]) == 2  # (SampleReservoir, SampleReservoir)
+    assert isinstance(running_metrics[key][0][0], SampleReservoir)
+    assert isinstance(running_metrics[key][0][1], SampleReservoir)
+    assert isinstance(running_metrics[key][0][0].reservoir, torch.Tensor)
+    assert running_metrics[key][0][0].n_seen == 128
+    torch.testing.assert_close(
+        torch.quantile(running_metrics[key][0][0].samples, dim=0, q=0.5)[0, 0, 0],
+        torch.tensor(750.0),
+        rtol=1e-2, atol=1.0
+    )
+    torch.testing.assert_close(
+        torch.quantile(running_metrics[key][0][0].samples, dim=0, q=0.95)[0, 0, 0],
+        torch.tensor(1428.0),
+        rtol=1e-2, atol=1.0
+    )
     assert running_metrics[key][1] == 1.0  # weight remains 1.0 for tdigest_quantile
     target = target + 100.0
     output = target + 10.0
     metric_results = metric(target, output)
     metrics.running_consolidation(running_metrics, {key: metric_results}, {key: config}, batch_size=target.shape[0])
-    assert running_metrics[key][0][0][0, 0, 0].quantile(0.5) == pytest.approx(812.0, rel=1e-5)
-    assert running_metrics[key][0][0][0, 0, 0].quantile(0.95) == pytest.approx(1501.0, rel=1e-5)
+    torch.testing.assert_close(
+        torch.quantile(running_metrics[key][0][0].samples, dim=0, q=0.5)[0, 0, 0],
+        torch.tensor(762.0),
+        rtol=1e-2, atol=1.0
+    )
+    torch.testing.assert_close(
+        torch.quantile(running_metrics[key][0][0].samples, dim=0, q=0.95)[0, 0, 0],
+        torch.tensor(1457.7999),
+        rtol=1e-2, atol=1.0
+    )
     assert running_metrics[key][1] == 1.0
     consolidate_result = metrics.consolidation(running_metrics, {key: config})
-    assert consolidate_result[key] == pytest.approx(10.0, rel=1e-5)
+    torch.testing.assert_close(consolidate_result[key][0, 0, 0], torch.tensor(10.0), rtol=1e-2, atol=1e-1)
 
 
 def test_build_metrics_cache():
@@ -518,122 +590,83 @@ def test_check_target_normalization_validates_variable_and_units():
         check_target_normalization({"tas": "bad"})
 
 
-class TestTDigestBaseReducer:
+class TestSampleReservoirReducer:
     def test_accumulate_none(self):
-        reducer = metrics.TDigestBaseReducer()
-        target_tdigest_array = np.empty((2, 16, 16), dtype=object)
-        output_tdigest_array = np.empty((2, 16, 16), dtype=object)
-        for index, _ in np.ndenumerate(target_tdigest_array):
-            target_tdigest_array[index] = TDigest(max_centroids=100)
-        for index, _ in np.ndenumerate(output_tdigest_array):
-            output_tdigest_array[index] = TDigest(max_centroids=100)
+        reducer = metrics.SampleReservoirReducer(reservoir_size=100)
+        target = torch.ones((128, 3, 2, 2), dtype=torch.float32)
+        output = torch.ones((128, 3, 2, 2), dtype=torch.float32)
         result, weight = reducer.accumulate(
-            None, batch_value=(target_tdigest_array, output_tdigest_array), batch_size=-1
-        )  # batch size is ignored here
+            None, batch_value=(target, output), batch_size=-1)  # batch size is ignored here
         assert len(result) == 2
-        assert isinstance(result[0], np.ndarray)
-        assert isinstance(result[1], np.ndarray)
-        assert isinstance(result[0][0, 0, 0], TDigest)
+        assert isinstance(result[0], SampleReservoir)
+        assert isinstance(result[1], SampleReservoir)
+        assert result[0].reservoir.shape == (100, 3, 2, 2)
         assert weight == 1.0
 
     def test_accumulate_2nd(self):
-        reducer = metrics.TDigestBaseReducer()
-        target_tdigest_array = np.empty((2, 16, 16), dtype=object)
-        output_tdigest_array = np.empty((2, 16, 16), dtype=object)
-        for index, _ in np.ndenumerate(target_tdigest_array):
-            target_tdigest_array[index] = TDigest(max_centroids=100)
-            target_tdigest_array[index].update(3.0)
-        for index, _ in np.ndenumerate(output_tdigest_array):
-            output_tdigest_array[index] = TDigest(max_centroids=100)
-            output_tdigest_array[index].update(2.0)
+        reducer = metrics.SampleReservoirReducer(reservoir_size=100)
+        target = torch.ones((128, 3, 2, 2), dtype=torch.float32)
+        output = torch.ones((128, 3, 2, 2), dtype=torch.float32)
         reducer_state = reducer.accumulate(
-            None, batch_value=(target_tdigest_array, output_tdigest_array), batch_size=-1
-        )  # batch size is ignored here
-        assert reducer_state[0][0][0, 0, 0].n_values == 1
-        assert reducer_state[0][0][0, 0, 0].max() == 3.0
-        assert reducer_state[0][1][0, 0, 0].n_values == 1
-        assert reducer_state[0][1][0, 0, 0].max() == 2.0
-        target_tdigest_array = np.empty((2, 16, 16), dtype=object)
-        output_tdigest_array = np.empty((2, 16, 16), dtype=object)
-        for index, _ in np.ndenumerate(target_tdigest_array):
-            target_tdigest_array[index] = TDigest(max_centroids=100)
-            target_tdigest_array[index].update(1.0)
-        for index, _ in np.ndenumerate(output_tdigest_array):
-            output_tdigest_array[index] = TDigest(max_centroids=100)
-            output_tdigest_array[index].update(4.0)
+            None, batch_value=(target, output), batch_size=-1)  # batch size is ignored here
+        target = torch.ones((128, 3, 2, 2), dtype=torch.float32) * 2.0
+        output = torch.ones((128, 3, 2, 2), dtype=torch.float32) * 2.0
         result, weight = reducer.accumulate(
-            reducer_state, batch_value=(target_tdigest_array, output_tdigest_array), batch_size=-1
-        )  # batch size is ignored here
+            reducer_state, batch_value=(target, output), batch_size=-1)  # batch size is ignored here
         assert len(result) == 2
-        assert isinstance(result[0], np.ndarray)
-        assert isinstance(result[1], np.ndarray)
-        assert isinstance(result[0][0, 0, 0], TDigest)
-        assert result[0][0, 0, 0].n_values == 2
-        assert result[0][0, 0, 0].max() == 3.0
-        assert result[1][0, 0, 0].n_values == 2
-        assert result[1][0, 0, 0].max() == 4.0
+        assert isinstance(result[0], SampleReservoir)
+        assert isinstance(result[1], SampleReservoir)
+        assert result[0].n_seen == 256
+        torch.testing.assert_close(result[0].samples.mean(), torch.tensor(1.5), rtol=1e-2, atol=1e-2)
         assert weight == 1.0
 
     def test_finalize(self):
-        reducer = metrics.TDigestBaseReducer()
-        target_tdigest_array = np.empty((2, 16, 16), dtype=object)
-        output_tdigest_array = np.empty((2, 16, 16), dtype=object)
-        for index, _ in np.ndenumerate(target_tdigest_array):
-            target_tdigest_array[index] = TDigest(max_centroids=100)
-        for index, _ in np.ndenumerate(output_tdigest_array):
-            output_tdigest_array[index] = TDigest(max_centroids=100)
-        result = reducer.finalize(((target_tdigest_array, output_tdigest_array), 1.0))
-        assert isinstance(result[0], np.ndarray)
-        assert isinstance(result[1], np.ndarray)
-        assert isinstance(result[0][0, 0, 0], TDigest)
+        reducer = metrics.SampleReservoirReducer(reservoir_size=100)
+        target = torch.ones((128, 3, 2, 2), dtype=torch.float32)
+        output = torch.ones((128, 3, 2, 2), dtype=torch.float32)
+        reducer_state = reducer.accumulate(
+            None, batch_value=(target, output), batch_size=-1)  # batch size is ignored here
+        result = reducer.finalize(reducer_state)
+        assert isinstance(result[0], SampleReservoir)
+        assert isinstance(result[1], SampleReservoir)
 
 
-def test_tdigest_spatial_average_reducer():
-    reducer = metrics.TDigestSpatialAverageReducer()
-    target_tdigest_array = np.empty((3, 2, 2), dtype=object)
-    output_tdigest_array = np.empty((3, 2, 2), dtype=object)
-    i = 0
-    for index, _ in np.ndenumerate(target_tdigest_array):
-        target_tdigest_array[index] = TDigest(max_centroids=100)
-        target_tdigest_array[index].update(float(i))
-        i += 1
-    for index, _ in np.ndenumerate(output_tdigest_array):
-        output_tdigest_array[index] = TDigest(max_centroids=100)
-        output_tdigest_array[index].update(2.0)
-    result = reducer.finalize(((target_tdigest_array, output_tdigest_array), 1.0))
-    assert len(result) == 2
-    assert isinstance(result[0], np.ndarray)
-    assert isinstance(result[1], np.ndarray)
-    assert result[0].shape == (3,)
-    assert result[1].shape == (3,)
-    assert isinstance(result[0][0], TDigest)
-    assert result[0][1].n_values == 4
-    assert result[0][1].min() == 4.0
-    assert result[0][1].mean() == 5.5
-    assert result[0][1].max() == 7.0
+def test_sample_reservoire_quantile_bias_map_reducer():
+    reducer = metrics.SampleReservoirQuantileBiasMapReducer(reservoir_size=100, quantile=0.95)
+    target = torch.arange(128).view(128, 1, 1, 1).expand(128, 3, 2, 2)
+    target = target.to(dtype=torch.float32)
+    output = torch.arange(128).view(128, 1, 1, 1).expand(128, 3, 2, 2) + 10
+    output = output.to(dtype=torch.float32)
+    reducer_state = reducer.accumulate(
+        None, batch_value=(target, output), batch_size=-1)  # batch size is ignored here
+    result = reducer.finalize(reducer_state)
+    assert isinstance(result, torch.Tensor)
+    assert result.shape == (3, 2, 2)
+    torch.testing.assert_close(result, torch.ones((3, 2, 2), dtype=torch.float32) * 10, rtol=1e-2, atol=1e-2)\
 
 
-def test_tdigest_metric():
-    metric = metrics.TDigestMetric()
-    target_data, output = metric(
-        torch.full((4, 2, 16, 16), fill_value=1.0, dtype=torch.float32),
-        torch.full((4, 2, 16, 16), fill_value=2.0, dtype=torch.float32),
-    )
-    assert target_data.shape == (2, 16, 16)
-    assert output.shape == (2, 16, 16)
-    assert isinstance(target_data[0, 0, 0], TDigest)
-    assert isinstance(output[0, 0, 0], TDigest)
-    assert target_data[0, 0, 0].n_values == 4
-    assert output[0, 0, 0].n_values == 4
-    assert target_data[0, 0, 0].max() == 1.0
-    assert output[0, 0, 0].max() == 2.0
+def test_sample_reservoire_quantile_bias_reducer():
+    reducer = metrics.SampleReservoirQuantileBiasReducer(reservoir_size=100, quantile=0.95)
+    target = torch.arange(128).view(128, 1, 1, 1).expand(128, 3, 2, 2)
+    target = target.to(dtype=torch.float32)
+    output = torch.arange(128).view(128, 1, 1, 1).expand(128, 3, 2, 2) + 10
+    output = output.to(dtype=torch.float32)
+    reducer_state = reducer.accumulate(
+        None, batch_value=(target, output), batch_size=-1)  # batch size is ignored here
+    result = reducer.finalize(reducer_state)
+    assert isinstance(result, torch.Tensor)
+    assert result.shape == (3,)
+    torch.testing.assert_close(result, torch.ones((3,), dtype=torch.float32) * 10, rtol=1e-2, atol=1e-2)
 
 
-def test_spatio_temporal_distribution_metric():
-    metric = metrics.SpatioTemporalDistribution()
-    target_data, output = metric(
-        torch.full((4, 2, 16, 16), fill_value=1.0, dtype=torch.float32),
-        torch.full((4, 2, 16, 16), fill_value=2.0, dtype=torch.float32),
-    )
-    assert target_data.shape == (2, 16, 16)
-    assert output.shape == (2, 16, 16)
+def test_sample_reservoir_distribution_reducer():
+    reducer = metrics.SampleReservoirDistributionReducer(reservoir_size=100)
+    target = torch.arange(128).view(128, 1, 1, 1).expand(128, 3, 2, 2)
+    target = target.to(dtype=torch.float32)
+    output = torch.arange(128).view(128, 1, 1, 1).expand(128, 3, 2, 2) + 10
+    output = output.to(dtype=torch.float32)
+    reducer_state = reducer.accumulate(
+        None, batch_value=(target, output), batch_size=-1)  # batch size is ignored here
+    result = reducer.finalize(reducer_state)
+    assert isinstance(result, torch.Tensor)
+    assert result.shape == (3, 2, 400)

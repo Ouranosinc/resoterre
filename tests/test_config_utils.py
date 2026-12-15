@@ -165,6 +165,7 @@ def test_crcm_emulator_nested_config_from_yaml():
         ),
         MeanBiasConfig(),
         SpatioTemporalDistributionConfig(
+            reservoir_size=1000,
             plot=BasePlotConfig(
                 figure_type="violin_plot",
                 figure_kwargs={},

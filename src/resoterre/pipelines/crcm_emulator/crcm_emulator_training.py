@@ -10,7 +10,6 @@ from typing import Any, cast
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
-from fastdigest import TDigest
 from torch.utils import data as td
 from tqdm import tqdm
 
@@ -363,11 +362,12 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
         """
         input_data = item["input_first_block"].to(self.config.training.device)
         target_data = item["target"].to(self.config.training.device)
-        date_encoding = self.date_encoding(
+        linear_data = self.date_encoding(
             item["month"].to(self.config.training.device), item["day"].to(self.config.training.device)
         )
-        gases = torch.vstack([item[name] for name in self.config.data.emission_names]).T
-        linear_data = torch.cat([date_encoding, gases.to(self.config.training.device)], dim=1)
+        if self.config.data.emission_names:
+            gases = torch.vstack([item[name] for name in self.config.data.emission_names]).T
+            linear_data = torch.cat([linear_data, gases.to(self.config.training.device)], dim=1)
         output = self.models["UNet"](input_data, x_linear=linear_data.float())
         return input_data, target_data, output
 
@@ -427,6 +427,7 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
         shared_name = getattr(metric_fn, "shared_running_state_name", None)
         if shared_name is not None and shared_name in metrics:
             # already computed for this shared running state, skip processing
+            metrics[metric_config.unique_string()] = shared_name
             return False
         batch_metric_values = metric_fn(**metric_kwargs)
         if allow_per_batch_evaluation:
@@ -950,12 +951,12 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
         """
         if isinstance(plot_data, torch.Tensor):
             plot_data = plot_data.numpy()
-        elif isinstance(plot_data, tuple):
-            if isinstance(plot_data[0], np.ndarray) and isinstance(plot_data[0][0], TDigest):
-                plot_data = [
-                    {"data": plot_data[0][0], "side": "low", "color": "red", "label": "Target"},
-                    {"data": plot_data[1][0], "side": "high", "color": "dodgerblue", "label": "Output"},
-                ]
+        if plot_data.shape[0] == 2:
+            # This is hacky, will need objects to truly determine the required transformation
+            plot_data = [
+                {"data": plot_data[0, :], "side": "low", "color": "red", "label": "Target"},
+                {"data": plot_data[1, :], "side": "high", "color": "dodgerblue", "label": "Output"},
+            ]
         return plot_data
 
     def diagnostic_plot_kwargs(self, name: str, figure_type: str) -> dict[str, Any]:
