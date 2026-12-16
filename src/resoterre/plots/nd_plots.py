@@ -330,6 +330,12 @@ def power_spectrum_plot(plot_data: np.ndarray, title: str, labels: list[str] | N
         labels = SPECTRUM_LABELS
     frequency = plot_data[:, 0]
     power = plot_data[:, 1:]
+    # A one-day series has no frequency above zero, so there is nothing to draw.
+    if frequency.size == 0:
+        figure, ax = plt.subplots(figsize=(8.0, 5.0))
+        ax.set_title(f"{title}\nnot enough days for a spectrum (at least 2)", fontsize=9)
+        ax.set_axis_off()
+        return figure
     nb_of_curves = power.shape[1]
     bin_frequency, bin_power = log_bin_mean(frequency=frequency, power=power, nb_of_bins=NB_OF_SMOOTHING_BINS)
 

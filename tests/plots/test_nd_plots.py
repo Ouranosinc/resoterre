@@ -147,3 +147,13 @@ def test_power_spectrum_plot_custom_labels() -> None:
 
     assert legend_labels(figure.axes[0]) == ["target (CRCM)", "interpolation baseline"]
     plt.close(figure)
+
+
+def test_power_spectrum_plot_empty_spectrum_has_no_curves() -> None:
+    # A one-day period has no frequency above zero.
+    figure = nd_plots.power_spectrum_plot(np.empty((0, 4)), "Test")
+
+    assert len(figure.axes) == 1
+    assert figure.axes[0].get_lines() == []
+    assert "not enough days" in figure.axes[0].get_title()
+    plt.close(figure)
