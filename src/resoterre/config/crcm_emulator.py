@@ -10,7 +10,7 @@ from pydantic import Field, model_validator
 from resoterre.config import metrics_climate  # noqa: F401
 from resoterre.config.base import BaseConfig
 from resoterre.config.data import CRCMEmulatorAnalysisConfig, CRCMEmulatorDataConfig, CRCMEmulatorPreprocessingConfig
-from resoterre.config.metrics import BaseMetricConfig, RMSEConfig
+from resoterre.config.metrics import MetricConfig, RMSEConfig
 from resoterre.config.ml import OptimizerConfig
 
 
@@ -182,7 +182,7 @@ class CRCMEmulatorTrainingConfig(BaseConfig):
     lr_warmup_steps: int = Field(default=0, ge=0)
     lr_min: float = Field(default=0.0, ge=0.0)
     early_stopping_patience: int | None = Field(default=None, ge=1)
-    validation_metrics: list[BaseMetricConfig] = Field(default_factory=lambda: [RMSEConfig()])
+    validation_metrics: list[MetricConfig] = Field(default_factory=lambda: [RMSEConfig()])
     log_interpolation_baseline: bool = False
     # TODO: not used, consider removing
     num_threads: int = 2
@@ -208,7 +208,7 @@ class CRCMEmulatorInferenceConfig(BaseConfig):
     variables: list[str] = Field(default_factory=list)
     periods: list[list[datetime]] | None = None
     device: str | None = None
-    evaluation_metrics: list[BaseMetricConfig] = Field(default_factory=lambda: [RMSEConfig()])
+    evaluation_metrics: list[MetricConfig] = Field(default_factory=lambda: [RMSEConfig()])
 
 
 class CRCMEmulatorDebugConfig(BaseConfig):

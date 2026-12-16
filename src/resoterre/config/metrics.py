@@ -3,7 +3,7 @@
 import re
 from typing import Any, ClassVar, Literal, Self
 
-from pydantic import model_validator
+from pydantic import SerializeAsAny, model_validator
 
 from resoterre.config.base import BaseConfig, BasePlotConfig
 
@@ -121,6 +121,11 @@ class BaseMetricConfig(BaseConfig):
         if target_variable is not None:
             metric_str = f"{target_variable}/{metric_str}"
         return metric_str
+
+
+# Type to use for any field holding metric configs. Pydantic dumps a field by its declared type, so a plain
+# BaseMetricConfig field would drop the subclass fields (threshold, quantile, box_start, ...) from model_dump().
+MetricConfig = SerializeAsAny[BaseMetricConfig]
 
 
 class RMSEConfig(BaseMetricConfig):

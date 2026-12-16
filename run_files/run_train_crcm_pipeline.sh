@@ -4,10 +4,10 @@
 #SBATCH --error=logs/job_%x_%j.err
 #SBATCH --partition=long
 #SBATCH --ntasks=1
-#SBATCH --time=15:59:00
+#SBATCH --time=3:59:00
 #SBATCH --mem=64Gb
 #SBATCH --cpus-per-task=8
-#SBATCH --gres=gpu:a100:1
+#SBATCH --gres=gpu:1
 #SBATCH --requeue
 #SBATCH --signal=B:TERM@300
 
