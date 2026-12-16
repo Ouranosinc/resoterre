@@ -4,17 +4,24 @@ Train the CRCM emulator from a YAML configuration.
 Run ``python scripts/crcm_emulator/03_train.py --config configs/crcm_emulator/crcm_emulator_cnrm_ssp245.yaml``
 Training resumes from the latest checkpoint in ``paths.output`` when one exists. Use ``--resume best`` to resume
 from the best checkpoint instead, or ``--resume none`` to always start from scratch. With ``--test``, the best
-checkpoint is evaluated on ``data.test_periods`` once training is done.
+checkpoint is evaluated on ``data.test_periods`` once training is done. Use repeatable ``-o``/``--override`` flags
+(e.g. ``-o optimizer.lr=1e-4 -o training.nb_of_epochs=30``) to override nested YAML fields from the command line.
 """
 
 import argparse
+from collections.abc import Sequence
 from pathlib import Path
 
 from resoterre.pipelines.crcm_emulator.crcm_emulator_training import CRCMEmulatorTrainingFromConfig
 from resoterre.pipelines.crcm_emulator.crcm_emulator_workflow import crcm_emulator_parse_config
 
 
-def main(config_path: Path, resume: str = "latest", test: bool = False) -> None:
+def main(
+    config_path: Path,
+    resume: str = "latest",
+    test: bool = False,
+    overrides: Sequence[str] | None = None,
+) -> None:
     """
     Train the CRCM emulator on preprocessed GCM and CRCM Zarr data.
 
@@ -27,8 +34,10 @@ def main(config_path: Path, resume: str = "latest", test: bool = False) -> None:
         scratch if no checkpoint exists yet.
     test : bool
         Evaluate the best checkpoint on the test periods once training is done, and log the results to Comet ML.
+    overrides : Sequence[str], optional
+        Override expressions of the form ``key.subkey=value`` applied to the YAML configuration.
     """
-    config = crcm_emulator_parse_config(config_path)
+    config = crcm_emulator_parse_config(config_path, overrides=overrides)
     if config.paths.output is None:
         raise ValueError("Set paths.output in the training configuration.")
     if not config.preprocessing.simulations:
@@ -74,5 +83,13 @@ if __name__ == "__main__":
     parser.add_argument(
         "--test", action="store_true", help="Evaluate the best checkpoint on the test periods after training"
     )
+    parser.add_argument(
+        "-o",
+        "--override",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="Override a config field (repeatable, e.g. -o optimizer.lr=1e-4 -o training.nb_of_epochs=30)",
+    )
     args = parser.parse_args()
-    main(args.config, args.resume, args.test)
+    main(args.config, args.resume, args.test, overrides=args.override)

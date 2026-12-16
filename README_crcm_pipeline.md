@@ -203,6 +203,17 @@ With `--test`, `03_train.py` evaluates the best checkpoint once training is done
 
 By default, the run train script does not run --test as to avoid overfitting to the test data.
 
+Both `03_train.py` and `04_inference.py` accept repeatable `-o` / `--override key.path=value` flags to override nested
+YAML fields without duplicating the config file (values are parsed as YAML and validated against the config schema):
+
+```bash
+python scripts/crcm_emulator/03_train.py --config <config.yaml> \
+  -o experiment_name=lr_1e4 \
+  -o paths.output=/path/to/outputs/lr_1e4 \
+  -o optimizer.lr=1e-4 \
+  -o training.nb_of_epochs=30
+```
+
 ### Comet ML logging
 
 To log training metrics and figures to Comet ML, enable the logger in your experiment YAML and set the Comet project

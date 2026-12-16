@@ -11,12 +11,14 @@ for the metrics of ``plot.metric_mapping``, as PNG figures.
 
 With ``--save-predictions``, the predictions (in physical units) are also saved in the format of the CRCM data, as one
 zarr dataset per simulation, ``<experiment_name>_<gcm>_<scenario>_<member>.zarr`` in ``paths.output``, containing the
-days of the evaluated periods (validation, and test with ``--test``). Predictions are not saved by default.
+days of the evaluated periods (validation, and test with ``--test``). Predictions are not saved by default. Use
+repeatable ``-o``/``--override`` flags (e.g. ``-o paths.output=/path/to/run -o experiment_name=my_run``) to override
+nested YAML fields from the command line.
 """
 
 import argparse
 import json
-from collections.abc import Sized
+from collections.abc import Sequence, Sized
 from pathlib import Path
 from typing import Any, cast
 
@@ -79,7 +81,13 @@ def evaluate_and_save(
         print(f"{split.capitalize()} diagnostic saved to {path}")
 
 
-def main(config_path: Path, checkpoint: str = "latest", test: bool = False, save_predictions: bool = False) -> None:
+def main(
+    config_path: Path,
+    checkpoint: str = "latest",
+    test: bool = False,
+    save_predictions: bool = False,
+    overrides: Sequence[str] | None = None,
+) -> None:
     """
     Evaluate a trained CRCM emulator on the validation periods, and optionally on the test periods.
 
@@ -93,8 +101,10 @@ def main(config_path: Path, checkpoint: str = "latest", test: bool = False, save
         Also evaluate the checkpoint on the test periods.
     save_predictions : bool
         Save the predictions on the evaluated periods as zarr datasets in ``paths.output``.
+    overrides : Sequence[str], optional
+        Override expressions of the form ``key.subkey=value`` applied to the YAML configuration.
     """
-    config = crcm_emulator_parse_config(config_path)
+    config = crcm_emulator_parse_config(config_path, overrides=overrides)
     output_directory = config.paths.output
     if output_directory is None:
         raise ValueError("Set paths.output to the directory containing the trained checkpoints.")
@@ -144,5 +154,13 @@ if __name__ == "__main__":
     parser.add_argument(
         "--save-predictions", action="store_true", help="Save the predictions as zarr datasets in paths.output"
     )
+    parser.add_argument(
+        "-o",
+        "--override",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="Override a config field (repeatable, e.g. -o paths.output=/path/to/run -o experiment_name=my_run)",
+    )
     args = parser.parse_args()
-    main(args.config, args.checkpoint, args.test, args.save_predictions)
+    main(args.config, args.checkpoint, args.test, args.save_predictions, overrides=args.override)
