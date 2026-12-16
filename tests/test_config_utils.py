@@ -17,6 +17,8 @@ from resoterre.config.metrics import (
     MeanBiasConfig,
     RMSEConfig,
     SpatioTemporalDistributionConfig,
+    TemporalQuantileBiasConfig,
+    TemporalQuantileBiasMapConfig,
     WassersteinDistanceConfig,
 )
 from resoterre.pipelines.crcm_emulator.crcm_emulator_training import CRCMEmulatorTrainingFromConfig
@@ -152,6 +154,25 @@ def test_crcm_emulator_nested_config_from_yaml():
             )
         ),
         MeanBiasConfig(),
+        TemporalQuantileBiasConfig(
+            reservoir_size=5000,
+            quantile=0.95,
+        ),
+        TemporalQuantileBiasMapConfig(
+            reservoir_size=5000,
+            quantile=0.95,
+            plot=BasePlotConfig(
+                figure_type="nd_plot",
+                figure_kwargs={"reverse_i": True, "cmap": "coolwarm", "symmetric": True, "show_range": True},
+            ),
+        ),
+        SpatioTemporalDistributionConfig(
+            reservoir_size=5000,
+            plot=BasePlotConfig(
+                figure_type="violin_plot",
+                figure_kwargs={"sampling_threshold": 5000},
+            ),
+        ),
     ]
     assert config.inference.evaluation_metrics == [
         RMSEConfig(),
@@ -164,11 +185,23 @@ def test_crcm_emulator_nested_config_from_yaml():
             )
         ),
         MeanBiasConfig(),
+        TemporalQuantileBiasConfig(
+            reservoir_size=5000,
+            quantile=0.95,
+        ),
+        TemporalQuantileBiasMapConfig(
+            reservoir_size=5000,
+            quantile=0.95,
+            plot=BasePlotConfig(
+                figure_type="nd_plot",
+                figure_kwargs={"reverse_i": True, "cmap": "coolwarm", "symmetric": True, "show_range": True},
+            ),
+        ),
         SpatioTemporalDistributionConfig(
-            reservoir_size=1000,
+            reservoir_size=5000,
             plot=BasePlotConfig(
                 figure_type="violin_plot",
-                figure_kwargs={},
+                figure_kwargs={"sampling_threshold": 5000},
             ),
         ),
     ]
