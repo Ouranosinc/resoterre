@@ -1158,8 +1158,9 @@ class TemporalPowerSpectrum(Metric):
         torch.Tensor
             Series of shape (variables, batch, pixels, 2), the last axis being target then output.
         """
-        both = torch.stack([target_data, output], dim=-1)
-        box = both[:, :, self.i_slice, self.j_slice]
+        box = torch.stack(
+            [target_data[:, :, self.i_slice, self.j_slice], output[:, :, self.i_slice, self.j_slice]], dim=-1
+        )
         series = box.flatten(start_dim=2, end_dim=3)
         return series.transpose(0, 1)
 
