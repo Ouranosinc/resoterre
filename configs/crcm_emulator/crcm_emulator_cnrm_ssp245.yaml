@@ -187,7 +187,7 @@ inference:
     - {name: bias_map, plot: *default_plot}
     - {name: mean_bias}
     - {name: temporal_quantile_bias_map, reservoir_size: 5000, quantile: 0.95, plot: *default_plot}
-    - {name: spatio_temporal_distribution, reservoir_size: 1000, plot: *violin_plot}
+    - {name: spatio_temporal_distribution, reservoir_size: 5000, plot: *violin_plot}
 
 debug:
   crcm_figures:
