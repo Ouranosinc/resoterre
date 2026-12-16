@@ -98,7 +98,8 @@ def plot_violin(
             fixed_min = np.min(data)
         if fixed_max is None:
             fixed_max = np.max(data)
-        data = np.random.choice(data, sampling_threshold, replace=False)
+        rng = np.random.default_rng(seed=42)
+        data = rng.choice(data, size=sampling_threshold, replace=False)
     violin = ax.violinplot([data], positions=positions, widths=widths, side=side, showextrema=True)
     set_violin_properties(violin, color, alpha, fixed_min=fixed_min, fixed_max=fixed_max)
     if fixed_min is not None or fixed_max is not None:
