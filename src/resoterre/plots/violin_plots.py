@@ -60,6 +60,7 @@ def plot_violin(
     alpha: float = 1.0,
     fixed_min: float | None = None,
     fixed_max: float | None = None,
+    sampling_threshold: int | None = None,
 ) -> Any:
     """
     Plot a single violin plot on the given axis.
@@ -84,18 +85,40 @@ def plot_violin(
         Fixed minimum value for the violin, by default None.
     fixed_max : float, optional
         Fixed maximum value for the violin, by default None.
+    sampling_threshold : int, optional
+        Threshold for triggering sampling of the data points in the violin plot.
 
     Returns
     -------
     Any
         The violin plot object returned by `ax.violinplot`.
     """
+    if sampling_threshold is not None and len(data) > sampling_threshold:
+        if fixed_min is None:
+            fixed_min = np.min(data)
+        if fixed_max is None:
+            fixed_max = np.max(data)
+        data = np.random.choice(data, sampling_threshold, replace=False)
     violin = ax.violinplot([data], positions=positions, widths=widths, side=side, showextrema=True)
     set_violin_properties(violin, color, alpha, fixed_min=fixed_min, fixed_max=fixed_max)
+    if fixed_min is not None or fixed_max is not None:
+        current_y_min, current_y_max = ax.get_ylim()
+        y_range = current_y_max - current_y_min
+        if fixed_min is not None and fixed_min < current_y_min:
+            current_y_min = fixed_min - 0.01 * y_range
+        if fixed_max is not None and fixed_max > current_y_max:
+            current_y_max = fixed_max + 0.01 * y_range
+        ax.set_ylim(current_y_min, current_y_max)
     return violin
 
 
-def plot_violins(ax: plt.Axes, violins_d: dict[str, Any], widths: float = 0.4, x_label_rotation: float = 45) -> None:
+def plot_violins(
+    ax: plt.Axes,
+    violins_d: dict[str, Any],
+    widths: float = 0.4,
+    x_label_rotation: float = 45,
+    sampling_threshold: int | None = None,
+) -> None:
     """
     Plot multiple violin plots on the given axis.
 
@@ -109,6 +132,8 @@ def plot_violins(ax: plt.Axes, violins_d: dict[str, Any], widths: float = 0.4, x
         Width of the violins.
     x_label_rotation : float
         Rotation angle for the x-axis labels.
+    sampling_threshold : int, optional
+        Threshold for triggering sampling of the data points in the violin plot.
 
     Notes
     -----
@@ -129,6 +154,7 @@ def plot_violins(ax: plt.Axes, violins_d: dict[str, Any], widths: float = 0.4, x
             alpha=d.get("alpha", 1.0),
             fixed_min=d.get("fixed_min"),
             fixed_max=d.get("fixed_max"),
+            sampling_threshold=sampling_threshold,
         )
         colors_dict[d["side"]] = d["color"]  # This can be overwritten across individual violin on one side
         labels_dict[d["side"]].append(d["label"])
@@ -151,7 +177,9 @@ def plot_violins(ax: plt.Axes, violins_d: dict[str, Any], widths: float = 0.4, x
 
 
 # ToDo: plot_data structure deserves a class?
-def violin_fig_plot(fig: plt.Figure, plot_data: list[dict[str, Any]], title: str, ylabel: str) -> None:
+def violin_fig_plot(
+    fig: plt.Figure, plot_data: list[dict[str, Any]], title: str, ylabel: str, sampling_threshold: int | None = None
+) -> None:
     """
     Create a violin plot figure with the given data and labels.
 
@@ -165,12 +193,21 @@ def violin_fig_plot(fig: plt.Figure, plot_data: list[dict[str, Any]], title: str
         Title of the plot.
     ylabel : str
         Label for the y-axis.
+    sampling_threshold : int, optional
+        Threshold for triggering sampling of the data points in the violin plot.
     """
     ax = fig.add_subplot(1, 1, 1)
-    plot_violins(ax=ax, violins_d={"violins": plot_data, "ylabel": ylabel, "title": title}, x_label_rotation=45)
+    plot_violins(
+        ax=ax,
+        violins_d={"violins": plot_data, "ylabel": ylabel, "title": title},
+        x_label_rotation=45,
+        sampling_threshold=sampling_threshold,
+    )
 
 
-def violin_plot(plot_data: list[dict[str, Any]], title: str, ylabel: str) -> plt.Figure:
+def violin_plot(
+    plot_data: list[dict[str, Any]], title: str, ylabel: str, sampling_threshold: int | None = None
+) -> plt.Figure:
     """
     Create a violin plot figure with the given data and labels.
 
@@ -182,6 +219,8 @@ def violin_plot(plot_data: list[dict[str, Any]], title: str, ylabel: str) -> plt
         Title of the plot.
     ylabel : str
         Label for the y-axis.
+    sampling_threshold : int, optional
+        Threshold for triggering sampling of the data points in the violin plot.
 
     Returns
     -------
@@ -189,5 +228,5 @@ def violin_plot(plot_data: list[dict[str, Any]], title: str, ylabel: str) -> plt
         The created figure containing the violin plot.
     """
     fig = plt.figure(figsize=(4, 8), layout="constrained")
-    violin_fig_plot(fig, plot_data, title, ylabel)
+    violin_fig_plot(fig, plot_data, title, ylabel, sampling_threshold)
     return fig

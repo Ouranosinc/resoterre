@@ -1059,7 +1059,8 @@ def test_reservoir_based_validation_metric_figures():
             training=CRCMEmulatorTrainingConfig(
                 validation_metrics=[
                     SpatioTemporalDistributionConfig(
-                        reservoir_size=1000, plot=BasePlotConfig(figure_type="violin_plot")
+                        reservoir_size=1000,
+                        plot=BasePlotConfig(figure_type="violin_plot", figure_kwargs={"sampling_threshold": 5}),
                     ),
                     TemporalQuantileBiasMapConfig(
                         reservoir_size=1000,
