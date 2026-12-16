@@ -32,6 +32,7 @@ from resoterre.pipelines.crcm_emulator.diagnostics_output import diagnostic_plot
 from resoterre.pipelines.crcm_emulator.experiment_logger import config_to_experiment_parameters
 from resoterre.pipelines.crcm_emulator.losses import AVAILABLE_LOSSES, Loss
 from resoterre.pipelines.crcm_emulator.metrics import (
+    RunningMetrics,
     build_metrics,
     consolidation,
     denormalize_crcm,
@@ -108,7 +109,7 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
         self.date_encoding = CyclicalDateEncoding().to(self.config.training.device)
         self.validation_figure_data: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
         # per metric: (weighted sum, total weight), kept as tensors on the device until consolidation()
-        self.running_validation_metrics: dict[str, tuple[torch.Tensor, float]] = {}
+        self.running_validation_metrics: RunningMetrics = RunningMetrics()
         # Interpolation baseline metrics, computed once, re-logged at each validation (see score_interpolation_baseline)
         self.interpolation_baseline_metrics: dict[str, float] = {}
         self.init_unet()
@@ -508,7 +509,7 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
         item : dict[str, torch.Tensor]
             A batch of validation data.
         """
-        first_batch = not self.running_validation_metrics
+        first_batch = not self.running_validation_metrics.running_metrics
         input_data, target_data, output = self.evaluation_step(item, self.config.training.validation_metrics)
         if self.experiment_logger.experiment is not None and first_batch:
             # first item of the first validation batch, the same sample every epoch
@@ -547,7 +548,7 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
         if evaluation_metrics is None:
             evaluation_metrics = self.config.inference.evaluation_metrics
         self.set_eval_mode()
-        self.running_validation_metrics = {}
+        self.running_validation_metrics = RunningMetrics()
         with torch.no_grad():
             for item in tqdm(data_loader, desc=desc):
                 _, _, output = self.evaluation_step(item, evaluation_metrics)
@@ -567,7 +568,7 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
                         .numpy(),
                     )
         results = consolidation(self.running_validation_metrics, self.metric_config_mapping)
-        self.running_validation_metrics = {}
+        self.running_validation_metrics = RunningMetrics()
         return results
 
     def evaluate_by_key(
@@ -636,14 +637,14 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
         -----
         Called at the end of the validation (or test) loop.
         """
-        if not self.running_validation_metrics:
+        if not self.running_validation_metrics.running_metrics:
             return
         consolidated = consolidation(
             self.running_validation_metrics,
             self.metric_config_mapping,
             list_of_variables=self.config.data.crcm_variables,
         )
-        self.running_validation_metrics = {}
+        self.running_validation_metrics = RunningMetrics()
         suffix = f"_{key}" if key else ""
         single_values_metrics = {
             f"{name}{suffix}": value for name, value in consolidated.items() if isinstance(value, (float, int))
@@ -673,7 +674,7 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
             raise ValueError("Validation data loaders are not set.")
         first_data_loader = self.validation_data_loader
         for key, data_loader in self.validation_data_loaders.items():
-            self.running_validation_metrics = {}
+            self.running_validation_metrics = RunningMetrics()
             # _log_validation_step reports on the current data loader
             self.validation_data_loader = data_loader
             for i, item in enumerate(tqdm(data_loader, desc=f"Validation {key} epoch {epoch}", leave=False)):

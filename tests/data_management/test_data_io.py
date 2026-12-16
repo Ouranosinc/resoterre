@@ -51,7 +51,7 @@ class TestSampleReservoir:
         assert reservoir.size == 10
         assert reservoir.n_seen == 10
         assert reservoir.full is False
-        assert batch.mean() == reservoir.samples.mean()
+        torch.testing.assert_close(batch.mean(), reservoir.samples.mean())
 
     @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
     def test_update_one_gpu_torch_batch_smaller_than_capacity(self):

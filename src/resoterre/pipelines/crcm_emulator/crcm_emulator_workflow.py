@@ -62,7 +62,8 @@ def crcm_emulator_parse_config(
     if isinstance(config, CRCMEmulatorConfig):
         if overrides:
             parsed_config = config_from_yaml(
-                CRCMEmulatorConfig, config.model_dump(serialize_as_any=True), overrides=overrides)
+                CRCMEmulatorConfig, config.model_dump(serialize_as_any=True), overrides=overrides
+            )
         else:
             parsed_config = config
     else:

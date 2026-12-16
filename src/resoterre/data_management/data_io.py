@@ -7,11 +7,23 @@ import torch
 
 
 class SampleReservoir:
-    """Uniformly sample grids along dimension 0 using fixed-size storage.
+    """
+    Uniformly sample grids along dimension 0 using fixed-size storage.
 
     Only ``samples`` is valid before the reservoir is full. Batches may have
     any length, but must match the storage's trailing shape, dtype and device.
     A seed reproduces updates made with the same batch sequence.
+
+    Parameters
+    ----------
+    shape : tuple[int, ...] | list[int] | torch.Size
+        The shape of the reservoir, where the first dimension is the capacity.
+    seed : int | None, optional
+        Random seed for reproducibility, by default None.
+    dtype : np.dtype | torch.dtype, optional
+        Data type of the reservoir, by default np.float32.
+    device : torch.device | str | None, optional
+        Device for the reservoir if using torch, by default None.
     """
 
     def __init__(
@@ -53,10 +65,25 @@ class SampleReservoir:
         """
         if self.size == 0:
             raise AttributeError("No samples available; the reservoir is empty.")
-        return self.reservoir[:self.size]
+        return self.reservoir[: self.size]
 
-    @torch.no_grad()
+    @torch.no_grad()  # type: ignore[untyped-decorator]
     def update(self, batch: np.ndarray | torch.Tensor) -> None:
+        """
+        Update the reservoir with a new batch of samples.
+
+        Parameters
+        ----------
+        batch : np.ndarray | torch.Tensor
+            The batch of samples to add to the reservoir.
+
+        Raises
+        ------
+        TypeError
+            If the batch is not a numpy.ndarray or torch.Tensor.
+        ValueError
+            If the batch does not match the reservoir's trailing shape.
+        """
         if not isinstance(batch, (np.ndarray, torch.Tensor)):
             raise TypeError("batch must be a numpy.ndarray or torch.Tensor")
         if batch.ndim != self.reservoir.ndim or batch.shape[1:] != self.reservoir.shape[1:]:
@@ -67,7 +94,7 @@ class SampleReservoir:
 
         new_size = min(self.capacity, self.size + batch_size)
         priorities = self._generator.random(batch_size)
-        candidates = np.concatenate((self._priorities[:self.size], priorities))
+        candidates = np.concatenate((self._priorities[: self.size], priorities))
         keep = np.argpartition(candidates, -new_size)[-new_size:]
         incoming = keep[keep >= self.size] - self.size
 

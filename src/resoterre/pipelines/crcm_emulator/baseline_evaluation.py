@@ -17,6 +17,7 @@ from resoterre.config import BaseMetricConfig
 from resoterre.data_management.cftime_utils import decode_times_as_cftime
 from resoterre.hybrid_data_loaders.crcm_emulator_data_loader import CRCMEmulatorDataset
 from resoterre.pipelines.crcm_emulator.metrics import (
+    RunningMetrics,
     build_metrics,
     consolidation,
     per_variable_metrics,
@@ -175,7 +176,7 @@ def evaluate_precomputed_predictions(
         multiprocessing_context="spawn" if num_workers > 0 else None,
         pin_memory=device.startswith("cuda"),
     )
-    running_metrics: dict[str, tuple[torch.Tensor, float]] = {}
+    running_metrics: RunningMetrics = RunningMetrics()
     try:
         with torch.no_grad():
             for batch in tqdm(data_loader, desc=desc):

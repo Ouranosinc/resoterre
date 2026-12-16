@@ -169,7 +169,7 @@ def test_crcm_emulator_nested_config_from_yaml():
             plot=BasePlotConfig(
                 figure_type="violin_plot",
                 figure_kwargs={},
-            )
+            ),
         ),
     ]
     assert config.training.device == "cuda"

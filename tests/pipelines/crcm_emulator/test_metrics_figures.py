@@ -55,7 +55,8 @@ def test_violin_plot():
     output[:, 0, 0, 0] = -14 * y_1 + 26 * y_2 + torch.randn(365) * 2
     metric_result = metric(target, output)
     reducer_state = metric.reducer.accumulate(
-            None, batch_value=metric_result, batch_size=-1)  # batch size is ignored here
+        None, batch_value=metric_result, batch_size=-1
+    )  # batch size is ignored here
     validation_result = metric.reducer.finalize(reducer_state)
     plot_config = BasePlotConfig(
         figure_type="violin_plot",
@@ -97,7 +98,8 @@ def test_violin_plot_in_log_validation_metrics_to_experiment():
                 output[:, v, j, k] = -14 * y_1 + 26 * y_2 + torch.randn(365) * 2
     metric_result = metric(target, output)
     reducer_state = metric.reducer.accumulate(
-        None, batch_value=metric_result, batch_size=-1)  # batch size is ignored here
+        None, batch_value=metric_result, batch_size=-1
+    )  # batch size is ignored here
     validation_result = metric.reducer.finalize(reducer_state)
 
     with tempfile.TemporaryDirectory() as tmp_dir:
@@ -109,9 +111,9 @@ def test_violin_plot_in_log_validation_metrics_to_experiment():
             ),
             data=CRCMEmulatorDataConfig(crcm_variables=["tas", "pr"]),
             inference=CRCMEmulatorInferenceConfig(
-                evaluation_metrics=[SpatioTemporalDistributionConfig(
-                    reservoir_size=100,
-                    plot=BasePlotConfig(figure_type="violin_plot"))]
+                evaluation_metrics=[
+                    SpatioTemporalDistributionConfig(reservoir_size=100, plot=BasePlotConfig(figure_type="violin_plot"))
+                ]
             ),
             logger=ExperimentLoggerConfig(disabled=True, offline_directory=Path(tmp_dir)),
         )
@@ -145,7 +147,8 @@ def test_quantile_bias_map_in_log_validation_metrics_to_experiment():
                 output[:, v, j, k] = -14 * y_1 + 26 * y_2 + torch.randn(365) * 2
     metric_result = metric(target, output)
     reducer_state = metric.reducer.accumulate(
-        None, batch_value=metric_result, batch_size=-1)  # batch size is ignored here
+        None, batch_value=metric_result, batch_size=-1
+    )  # batch size is ignored here
     validation_result = metric.reducer.finalize(reducer_state)
 
     with tempfile.TemporaryDirectory() as tmp_dir:
@@ -157,10 +160,13 @@ def test_quantile_bias_map_in_log_validation_metrics_to_experiment():
             ),
             data=CRCMEmulatorDataConfig(crcm_variables=["tas", "pr"]),
             inference=CRCMEmulatorInferenceConfig(
-                evaluation_metrics=[TemporalQuantileBiasMapConfig(
-                    reservoir_size=250,
-                    quantile=0.95,
-                    plot=BasePlotConfig(figure_type="nd_plot", figure_kwargs={"reverse_i": True}))]
+                evaluation_metrics=[
+                    TemporalQuantileBiasMapConfig(
+                        reservoir_size=250,
+                        quantile=0.95,
+                        plot=BasePlotConfig(figure_type="nd_plot", figure_kwargs={"reverse_i": True}),
+                    )
+                ]
             ),
             logger=ExperimentLoggerConfig(disabled=True, offline_directory=Path(tmp_dir)),
         )
@@ -170,5 +176,9 @@ def test_quantile_bias_map_in_log_validation_metrics_to_experiment():
             metric_config, validation_result, config.data.crcm_variables
         )
         runner.log_validation_metrics_to_experiment(epoch=1)
-        assert Path(tmp_dir, "validation_pr-temporal_quantile_bias_map_reservoir_size_250_quantile_0p95-0.png").is_file()
-        assert Path(tmp_dir, "validation_tas-temporal_quantile_bias_map_reservoir_size_250_quantile_0p95-0.png").is_file()
+        assert Path(
+            tmp_dir, "validation_pr-temporal_quantile_bias_map_reservoir_size_250_quantile_0p95-0.png"
+        ).is_file()
+        assert Path(
+            tmp_dir, "validation_tas-temporal_quantile_bias_map_reservoir_size_250_quantile_0p95-0.png"
+        ).is_file()
