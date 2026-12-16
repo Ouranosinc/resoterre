@@ -157,6 +157,8 @@ _definitions:
       show_range: true
   violin_plot: &violin_plot
     figure_type: violin_plot
+    figure_kwargs:
+      sampling_threshold: 5000
 
 training:
   nb_of_epochs: 20
@@ -174,6 +176,7 @@ training:
     - {name: wasserstein_distance}
     - {name: bias_map, plot: *default_plot}
     - {name: mean_bias}
+    - {name: temporal_quantile_bias, reservoir_size: 5000, quantile: 0.95}
   log_interpolation_baseline: false # score the precomputed interpolation baseline and log it to Comet ML
 
 inference:
@@ -183,6 +186,7 @@ inference:
     - {name: wasserstein_distance}
     - {name: bias_map, plot: *default_plot}
     - {name: mean_bias}
+    - {name: temporal_quantile_bias_map, reservoir_size: 5000, quantile: 0.95, plot: *default_plot}
     - {name: spatio_temporal_distribution, reservoir_size: 1000, plot: *violin_plot}
 
 debug:
