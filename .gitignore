@@ -228,11 +228,3 @@ dataset/
 output/
 outputs/
 workflow/
-
-spec/
-
-CLAUDE.md
-OVERVIEW*.html
-.claude/
-
-configs/crcm_emulator/model-cnrm-esm2-1_scenario-ssp245_realization-r1i1p1f2/
