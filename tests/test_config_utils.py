@@ -168,9 +168,10 @@ def test_crcm_emulator_nested_config_from_yaml():
             stride=4,
             plot=BasePlotConfig(figure_type="power_spectrum"),
         ),
-        DaysAboveThresholdConfig(threshold=303.15),
+        DaysAboveThresholdConfig(threshold=303.15, variables=("tas",)),
         DaysAboveThresholdMapConfig(
             threshold=303.15,
+            variables=("tas",),
             plot=BasePlotConfig(
                 figure_type="nd_plot",
                 figure_kwargs={"reverse_i": True, "cmap": "coolwarm", "symmetric": True, "show_range": True},
@@ -194,9 +195,10 @@ def test_crcm_emulator_nested_config_from_yaml():
             stride=4,
             plot=BasePlotConfig(figure_type="power_spectrum"),
         ),
-        DaysAboveThresholdConfig(threshold=303.15),
+        DaysAboveThresholdConfig(threshold=303.15, variables=("tas",)),
         DaysAboveThresholdMapConfig(
             threshold=303.15,
+            variables=("tas",),
             plot=BasePlotConfig(
                 figure_type="nd_plot",
                 figure_kwargs={"reverse_i": True, "cmap": "coolwarm", "symmetric": True, "show_range": True},
