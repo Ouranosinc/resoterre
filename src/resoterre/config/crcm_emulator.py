@@ -40,6 +40,9 @@ class ExperimentLoggerConfig(BaseConfig):
     log_code : bool
         Whether to let Comet ML automatically capture and upload the calling script's source code.
         Defaults to False.
+    experiment_key : str, optional
+        Key of an existing Comet ML experiment to continue logging to, instead of creating a new one. Set by
+        ``03_train.py`` when resuming a run; ignored in offline mode.
     """
 
     api_key: str | None = None
@@ -51,6 +54,7 @@ class ExperimentLoggerConfig(BaseConfig):
     offline_directory: Path | str | None = None
     disabled: bool = False
     log_code: bool = False
+    experiment_key: str | None = None
 
 
 class CRCMEmulatorPathsConfig(BaseConfig):

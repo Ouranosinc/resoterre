@@ -138,3 +138,41 @@ def test_config_to_experiment_parameters_serializes_dict_fields():
     assert isinstance(surface_variables, str)
     assert json.loads(surface_variables) == config.analysis.surface_variables
     assert json.loads(parameters["analysis"]["range_and_mean_groups"]) == config.analysis.range_and_mean_groups
+
+
+def test_experiment_logger_reopens_existing_experiment():
+    experiment_mock = MagicMock()
+    with (
+        patch("comet_ml.ExistingExperiment", return_value=experiment_mock) as existing_cls_mock,
+        patch("comet_ml.Experiment") as experiment_cls_mock,
+    ):
+        config = ExperimentLoggerConfig(
+            api_key="fake_key",
+            project_name="resoterre",
+            workspace="ouranos",
+            experiment_name="unit_test_experiment",
+            tags=["unit-test"],
+            experiment_key="fake_experiment_key",
+        )
+        comet_logger = CometMLLogger(config)
+        existing_cls_mock.assert_called_once_with(
+            api_key="fake_key", previous_experiment="fake_experiment_key", log_code=False
+        )
+        experiment_cls_mock.assert_not_called()
+        experiment_mock.set_name.assert_not_called()
+        experiment_mock.add_tags.assert_not_called()
+        assert comet_logger.experiment is experiment_mock
+
+
+def test_experiment_logger_ignores_experiment_key_offline():
+    offline_experiment_mock = MagicMock()
+    with (
+        patch("comet_ml.OfflineExperiment", return_value=offline_experiment_mock),
+        patch("comet_ml.ExistingExperiment") as existing_cls_mock,
+    ):
+        config = ExperimentLoggerConfig(
+            offline=True, offline_directory="fake_offline_dir", experiment_key="fake_experiment_key"
+        )
+        comet_logger = CometMLLogger(config)
+        existing_cls_mock.assert_not_called()
+        assert comet_logger.experiment is offline_experiment_mock

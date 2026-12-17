@@ -68,9 +68,17 @@ class CometMLLogger:
 
         Returns
         -------
-        comet_ml.Experiment | comet_ml.OfflineExperiment
+        comet_ml.Experiment | comet_ml.OfflineExperiment | comet_ml.ExistingExperiment
             The created Comet ML experiment instance.
         """
+        if self.config.experiment_key is not None and not self.config.offline:
+            # A resumed run keeps logging to its first experiment, which already has its name and tags.
+            existing_experiment = comet_ml.ExistingExperiment(  # type: ignore[no-untyped-call,unused-ignore]
+                api_key=self.config.api_key,
+                previous_experiment=self.config.experiment_key,
+                log_code=self.config.log_code,
+            )
+            return existing_experiment
         experiment_kwargs: dict[str, Any] = {
             "api_key": self.config.api_key,
             "project_name": self.config.project_name,
