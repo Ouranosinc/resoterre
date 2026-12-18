@@ -1,6 +1,8 @@
 """Module for plotting n-dimensional data (1D, 2D, etc.) using Matplotlib."""
 
+import warnings
 from pathlib import Path
+from typing import Any
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -242,6 +244,21 @@ SPECTRUM_COLORS = ["#1F3A5F", "#E07A1F", "#2A9D8F"]
 NB_OF_SMOOTHING_BINS = 60
 # Ticks of the period axis: period in days, and its label.
 PERIOD_TICKS = {2: "2 d", 7: "1 week", 30: "1 month", 365: "1 year", 3650: "10 years"}
+# Axis texts and top-axis ticks of each spectrum domain. The top axis shows the inverse of the x values.
+SPECTRUM_AXES: dict[str, dict[str, Any]] = {
+    "temporal": {
+        "x_label": "frequency [cycles/day]",
+        "y_label": "power",
+        "top_label": "period",
+        "top_ticks": PERIOD_TICKS,
+    },
+    "spatial": {
+        "x_label": "wavenumber [cycles/km]",
+        "y_label": "power spectral density",
+        "top_label": "wavelength",
+        "top_ticks": {25: "25 km", 100: "100 km", 1000: "1000 km", 5000: "5000 km"},
+    },
+}
 
 
 def log_bin_mean(frequency: np.ndarray, power: np.ndarray, nb_of_bins: int) -> tuple[np.ndarray, np.ndarray]:
@@ -264,7 +281,8 @@ def log_bin_mean(frequency: np.ndarray, power: np.ndarray, nb_of_bins: int) -> t
 
     Notes
     -----
-    Empty bins are dropped, so a spectrum with few frequencies keeps its points instead of gaining gaps.
+    Empty bins are dropped, so a spectrum with few frequencies keeps its points instead of gaining gaps. NaN power
+    (e.g. a GCM curve past its Nyquist wavenumber) is ignored; a bin with no finite value stays NaN.
     """
     log_start = np.log10(frequency[0])
     log_end = np.log10(frequency[-1])
@@ -277,18 +295,21 @@ def log_bin_mean(frequency: np.ndarray, power: np.ndarray, nb_of_bins: int) -> t
     for one_bin in np.unique(bin_of_frequency):
         in_bin = bin_of_frequency == one_bin
         bin_frequency.append(frequency[in_bin].mean())
-        bin_power.append(power[in_bin].mean(axis=0))
+        with warnings.catch_warnings():
+            # All-NaN bins are expected past the end of a shorter curve.
+            warnings.simplefilter("ignore", category=RuntimeWarning)
+            bin_power.append(np.nanmean(power[in_bin], axis=0))
     return np.array(bin_frequency), np.array(bin_power)
 
 
 def frequency_period_inverse(values: np.ndarray) -> np.ndarray:
     """
-    Convert frequencies in cycles/day to periods in days, or periods to frequencies.
+    Convert frequencies to periods (or wavenumbers to wavelengths), and back.
 
     Parameters
     ----------
     values : np.ndarray
-        Frequencies in cycles/day, or periods in days.
+        Frequencies or wavenumbers, or their periods or wavelengths.
 
     Returns
     -------
@@ -302,18 +323,23 @@ def frequency_period_inverse(values: np.ndarray) -> np.ndarray:
     return inverse
 
 
-def power_spectrum_plot(plot_data: np.ndarray, title: str, labels: list[str] | None = None) -> Figure:
+def power_spectrum_plot(
+    plot_data: np.ndarray, title: str, labels: list[str] | None = None, domain: str = "temporal"
+) -> Figure:
     """
     Plot power spectra on log-log axes, with the ratio of each curve to the first one below.
 
     Parameters
     ----------
     plot_data : np.ndarray
-        Array of shape (frequencies, 1 + curves): the frequency in cycles/day, then one power column per curve.
+        Array of shape (frequencies, 1 + curves): the frequency in cycles/day (or the wavenumber in cycles/km),
+        then one power column per curve.
     title : str
         The title for the plot.
     labels : list[str], optional
         Label of each power column, in column order. Default is ``SPECTRUM_LABELS``.
+    domain : str
+        Key of ``SPECTRUM_AXES`` giving the axis texts and top-axis ticks: ``"temporal"`` or ``"spatial"``.
 
     Returns
     -------
@@ -328,12 +354,13 @@ def power_spectrum_plot(plot_data: np.ndarray, title: str, labels: list[str] | N
     """
     if labels is None:
         labels = SPECTRUM_LABELS
+    axes_style = SPECTRUM_AXES[domain]
     frequency = plot_data[:, 0]
     power = plot_data[:, 1:]
-    # A one-day series has no frequency above zero, so there is nothing to draw.
+    # A one-day series (or a box one pixel wide) has no frequency above zero, so there is nothing to draw.
     if frequency.size == 0:
         figure, ax = plt.subplots(figsize=(8.0, 5.0))
-        ax.set_title(f"{title}\nnot enough days for a spectrum (at least 2)", fontsize=9)
+        ax.set_title(f"{title}\nnot enough points for a spectrum (at least 2)", fontsize=9)
         ax.set_axis_off()
         return figure
     nb_of_curves = power.shape[1]
@@ -369,16 +396,16 @@ def power_spectrum_plot(plot_data: np.ndarray, title: str, labels: list[str] | N
             label=labels[curve],
         )
     ax.set_title(title, fontsize=9, wrap=True)
-    ax.set_ylabel("power")
+    ax.set_ylabel(axes_style["y_label"])
     ax.grid(visible=True, which="major", alpha=0.3)
     ax.legend(frameon=False)
-    bottom_ax.set_xlabel("frequency [cycles/day]")
+    bottom_ax.set_xlabel(axes_style["x_label"])
 
-    period_axis = ax.secondary_xaxis("top", functions=(frequency_period_inverse, frequency_period_inverse))
-    period_axis.set_xticks(list(PERIOD_TICKS.keys()))
-    period_axis.set_xticklabels(list(PERIOD_TICKS.values()))
-    period_axis.minorticks_off()
-    period_axis.set_xlabel("period")
+    top_axis = ax.secondary_xaxis("top", functions=(frequency_period_inverse, frequency_period_inverse))
+    top_axis.set_xticks(list(axes_style["top_ticks"].keys()))
+    top_axis.set_xticklabels(list(axes_style["top_ticks"].values()))
+    top_axis.minorticks_off()
+    top_axis.set_xlabel(axes_style["top_label"])
 
     if nb_of_curves > 1:
         ratio_ax = axes[1, 0]

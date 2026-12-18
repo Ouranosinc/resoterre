@@ -68,6 +68,36 @@ def diagnostic_title(name: str) -> str:
     return f"{name} [{units}]" if units else name
 
 
+def diagnostic_plot_data(data: np.ndarray, result_kind: str) -> Any:
+    """
+    Get the data passed to the figure function of a result, from the kind of result.
+
+    Parameters
+    ----------
+    data : np.ndarray
+        Result values.
+    result_kind : str
+        ``result_kind`` of the metric configuration.
+
+    Returns
+    -------
+    Any
+        For ``"distributions_samples"`` (target and output samples, shape (2, samples)), the two sides of the violin
+        plot; otherwise ``data`` unchanged.
+
+    Notes
+    -----
+    The choice follows the metric configuration, not the shape: a power spectrum can also have 2 rows.
+    """
+    if result_kind != "distributions_samples":
+        return data
+    violin_sides = [
+        {"data": data[0, :], "side": "low", "color": "red", "label": "Target"},
+        {"data": data[1, :], "side": "high", "color": "dodgerblue", "label": "Output"},
+    ]
+    return violin_sides
+
+
 def diagnostic_plot_kwargs(name: str, figure_type: str | None) -> dict[str, str]:
     """
     Get the keyword arguments for the diagnostic plot of a result.
@@ -99,7 +129,7 @@ def save_diagnostics(
     curve_labels: list[str] | None = None,
 ) -> list[Path]:
     """
-    Save the two-dimensional results: maps (e.g. bias maps) in a NetCDF file, and figures when configured.
+    Save the two-dimensional results: maps in a NetCDF file, curves as numpy arrays, figures when configured.
 
     Parameters
     ----------
@@ -124,8 +154,9 @@ def save_diagnostics(
     Notes
     -----
     The NetCDF file ``<prefix>_diagnostics.nc`` has one variable per map, named ``<variable>_<metric>_<key>``, with
-    dimensions (rlat, rlon). It is not written when there are no maps. The figures are saved as
-    ``<prefix>_<variable>_<metric>_<key>.png``.
+    dimensions (rlat, rlon). It is not written when there are no maps. Each ``"curves"`` result is saved unsmoothed
+    as ``<prefix>_<variable>_<metric>_<key>.npy``, of shape (N, 1 + curves), whatever its plot config. The figures
+    are saved as ``<prefix>_<variable>_<metric>_<key>.png``.
     """
     two_dimensional_results = {
         name: value.detach().cpu().numpy() if isinstance(value, torch.Tensor) else np.asarray(value)
@@ -135,12 +166,15 @@ def save_diagnostics(
     if not two_dimensional_results:
         return []
     maps = {}
+    curves = {}
     for name, data in two_dimensional_results.items():
         kind = "map"
         if name in metric_mapping:
             kind = metric_mapping[name].result_kind
         if kind == "map":
             maps[name] = data
+        if kind == "curves":
+            curves[name] = data
     output_directory.mkdir(parents=True, exist_ok=True)
     paths = []
     if maps:
@@ -157,6 +191,10 @@ def save_diagnostics(
         path_netcdf = Path(output_directory, f"{prefix}_diagnostics.nc")
         dataset.to_netcdf(path_netcdf, engine="h5netcdf")
         paths.append(path_netcdf)
+    for name, data in curves.items():
+        path_curves = Path(output_directory, f"{prefix}_{file_safe_name(name)}.npy")
+        np.save(path_curves, data)
+        paths.append(path_curves)
     for name, data in two_dimensional_results.items():
         if metric_mapping.get(name) is None:
             continue
@@ -167,15 +205,10 @@ def save_diagnostics(
         figure_kwargs = dict(metric_config.plot.figure_kwargs)
         if curve_labels is not None and metric_config.result_kind == "curves":
             figure_kwargs["labels"] = curve_labels
-        if metric_config.plot.figure_type == "violin_plot":
-            # ToDo: this should be an object method somewhere else
-            data = [
-                {"data": data[0, :], "side": "low", "color": "red", "label": "Target"},
-                {"data": data[1, :], "side": "high", "color": "dodgerblue", "label": "Output"},
-            ]
+        plot_data = diagnostic_plot_data(data=data, result_kind=metric_config.result_kind)
         figure = figure_dispatcher(
             figure_type=metric_config.plot.figure_type,
-            data=data,
+            data=plot_data,
             title=diagnostic_title(name),
             figure_kwargs={
                 **figure_kwargs,

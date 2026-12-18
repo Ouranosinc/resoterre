@@ -266,3 +266,32 @@ class TemporalPowerSpectrumConfig(BaseMetricConfig):
     stride: int = 8
 
     result_kind: ClassVar[str] = "curves"
+
+
+class SpatialPowerSpectrumConfig(BaseMetricConfig):
+    """
+    Spatial power spectrum metric configuration.
+
+    Attributes
+    ----------
+    variables : tuple[str, ...], optional
+        List of variables to compute the metric for. Default is all variables.
+    plot : PlotConfig, optional
+        Plot configuration for the metric.
+    name : Literal["spatial_power_spectrum"]
+        Name of the spatial power spectrum metric.
+    box_start : tuple[int, int]
+        Pixel indices (i, j) of the first pixel of the box, included.
+    box_end : tuple[int, int], optional
+        Pixel indices (i, j) of the last pixel of the box, included. Default is up to the image edge.
+    grid_spacing_km : float
+        Grid spacing in km. Default is 0.11 degrees of the CRCM rotated grid (0.11 x 111.2 km); it is nominal, the
+        true rlon spacing shrinks toward the top and bottom of the tile.
+    """
+
+    name: Literal["spatial_power_spectrum"] = "spatial_power_spectrum"
+    box_start: tuple[int, int] = (0, 0)
+    box_end: tuple[int, int] | None = None
+    grid_spacing_km: float = 12.2
+
+    result_kind: ClassVar[str] = "curves"

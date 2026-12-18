@@ -25,6 +25,7 @@ from resoterre.config.metrics import (
     CCCConfig,
     MeanBiasConfig,
     RMSEConfig,
+    SpatialPowerSpectrumConfig,
     SpatioTemporalDistributionConfig,
     TemporalPowerSpectrumConfig,
     TemporalQuantileBiasConfig,
@@ -190,6 +191,9 @@ def test_crcm_emulator_nested_config_from_yaml():
             stride=4,
             plot=BasePlotConfig(figure_type="power_spectrum"),
         ),
+        SpatialPowerSpectrumConfig(
+            plot=BasePlotConfig(figure_type="power_spectrum", figure_kwargs={"domain": "spatial"}),
+        ),
         DaysAboveThresholdConfig(threshold=303.15, variables=("tas",)),
         DaysAboveThresholdMapConfig(
             threshold=303.15,
@@ -235,6 +239,9 @@ def test_crcm_emulator_nested_config_from_yaml():
             box_end=(329, 329),
             stride=4,
             plot=BasePlotConfig(figure_type="power_spectrum"),
+        ),
+        SpatialPowerSpectrumConfig(
+            plot=BasePlotConfig(figure_type="power_spectrum", figure_kwargs={"domain": "spatial"}),
         ),
         DaysAboveThresholdConfig(threshold=303.15, variables=("tas",)),
         DaysAboveThresholdMapConfig(

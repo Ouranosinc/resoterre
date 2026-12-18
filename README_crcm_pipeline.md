@@ -266,6 +266,14 @@ the `units` attribute of the NetCDF variable. The figures logged to Comet during
 `vmin`, `vmax`, `cmap`, `symmetric` (colour scale centred on zero) and `show_range` (min and max in the title). The
 default for `bias_map` is `{reverse_i: true, cmap: coolwarm, symmetric: true}`.
 
+Power spectra (`temporal_power_spectrum`, `spatial_power_spectrum`) are also saved unsmoothed as
+`<experiment_name>_<split>_<variable>_<metric>_<key>.npy`, an array of shape `(N, 1 + curves)`: the frequency in
+cycles/day (or the wavenumber in cycles/km), then the target, prediction and, when present, GCM power. Their figure
+takes `figure_kwargs: {domain: spatial}` for the wavenumber and wavelength axes of the spatial spectrum.
+The spatial GCM curve comes from the raw GCM zarr under the same box and stops at the GCM Nyquist wavelength
+(2 x `grid_spacing_km` x `coarsen_factor`); its rows past that are NaN. A box whose edges are not multiples of
+`coarsen_factor` gets no GCM curve.
+
 Add `--save-predictions` to also save the U-Net predictions (in physical units) in the same zarr format as the baseline,
 one `<experiment_name>_<gcm>_<scenario>_<member>.zarr` per simulation in `paths.output`, holding the days of the
 evaluated periods (validation, and test with `--test`). Predictions are not saved by default, and each run overwrites the

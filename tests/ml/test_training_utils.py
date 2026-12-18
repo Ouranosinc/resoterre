@@ -550,7 +550,7 @@ def test_log_validation_metrics_to_experiment_local_figure():
                 )
             },
             total_iterations=0,
-            plot_data_transform=lambda x: x.numpy(),
+            plot_data_transform=lambda plot_data, name: plot_data.numpy(),
             diagnostic_plot_kwargs=lambda name, figure_type: {"title": name},
         )
         open_figures_before = plt.get_fignums()

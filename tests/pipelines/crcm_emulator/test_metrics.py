@@ -14,6 +14,7 @@ from resoterre.config.metrics import (
     CCCConfig,
     MeanBiasConfig,
     RMSEConfig,
+    SpatialPowerSpectrumConfig,
     SpatioTemporalDistributionConfig,
     TemporalPowerSpectrumConfig,
     TemporalQuantileBiasConfig,
@@ -786,6 +787,129 @@ def test_power_spectrum_reducer_uneven_batches_match_one_batch() -> None:
     torch.testing.assert_close(spectrum, metrics.mean_power_spectrum(series=series))
     assert spectrum.shape == (18, 3)
     torch.testing.assert_close(spectrum[:, 0], torch.arange(1, 19, dtype=torch.float32) / 37)
+
+
+@pytest.mark.parametrize("axis", [-1, -2])  # type: ignore[untyped-decorator]
+def test_radial_power_spectrum_plane_wave_peaks_at_its_wavenumber(axis: int) -> None:
+    size = 64
+    grid_spacing_km = 12.2
+    cycles_per_tile = 8
+    positions = torch.arange(size, dtype=torch.float32)
+    wave = torch.sin(2 * torch.pi * cycles_per_tile * positions / size)
+    field = wave[None, :].expand(size, size)
+    if axis == -2:
+        field = field.T
+
+    wavenumbers, psd = metrics.radial_power_spectrum(fields=field, grid_spacing_km=grid_spacing_km)
+
+    expected_wavenumber = cycles_per_tile / (size * grid_spacing_km)
+    assert wavenumbers.shape == (size // 2,)
+    assert psd.shape == (size // 2,)
+    assert wavenumbers[psd.argmax()].item() == pytest.approx(expected_wavenumber)
+
+
+def test_radial_power_spectrum_non_square_field() -> None:
+    ny, nx = 32, 64
+    grid_spacing_km = 10.0
+    cycles_per_tile = 16
+    positions = torch.arange(nx, dtype=torch.float32)
+    wave = torch.sin(2 * torch.pi * cycles_per_tile * positions / nx)
+    fields = wave.expand(3, ny, nx)
+
+    wavenumbers, psd = metrics.radial_power_spectrum(fields=fields, grid_spacing_km=grid_spacing_km)
+
+    assert wavenumbers.shape == (min(ny, nx) // 2,)
+    assert psd.shape == (3, min(ny, nx) // 2)
+    expected_wavenumber = cycles_per_tile / (nx * grid_spacing_km)
+    assert wavenumbers[psd[0].argmax()].item() == pytest.approx(expected_wavenumber)
+    assert wavenumbers[0].item() == pytest.approx(1 / (min(ny, nx) * grid_spacing_km))
+
+
+def test_radial_power_spectrum_white_noise_level() -> None:
+    std = 2.0
+    grid_spacing_km = 12.2
+    generator = torch.Generator().manual_seed(0)
+    fields = std * torch.randn(200, 64, 64, generator=generator, dtype=torch.float64)
+
+    _, psd = metrics.radial_power_spectrum(fields=fields, grid_spacing_km=grid_spacing_km)
+
+    mean_psd = psd.mean(dim=0)
+    expected_level = std**2 * grid_spacing_km**2
+    # Bin 1 is excluded: removing the mean of a windowed field takes some power out of the lowest wavenumbers.
+    assert mean_psd[1:].mean().item() == pytest.approx(expected_level, rel=0.02)
+    assert torch.allclose(mean_psd[1:], torch.full_like(mean_psd[1:], expected_level), rtol=0.1)
+
+
+def test_spatial_power_spectrum_end_to_end() -> None:
+    nb_of_days = 7
+    size = 64
+    positions = torch.arange(size, dtype=torch.float32)
+    target_wave = torch.sin(2 * torch.pi * 8 * positions / size)
+    output_wave = torch.sin(2 * torch.pi * 4 * positions / size)
+    target = 280.0 + target_wave.expand(nb_of_days, 2, size, size).clone()
+    output = 280.0 + output_wave.expand(nb_of_days, 2, size, size).clone()
+
+    config = SpatialPowerSpectrumConfig(plot=BasePlotConfig(figure_type="power_spectrum"))
+    keys = [config.unique_string(variable) for variable in ("tas", "pr")]
+    metric = metrics.build_metrics([config])[config.to_key()]
+    configs = dict.fromkeys(keys, config)
+    running = metrics.RunningMetrics()
+    start = 0
+    for batch_size in (3, 3, 1):
+        stop = start + batch_size
+        values = metric(target[start:stop], output[start:stop])
+        batch_metrics = metrics.per_variable_metrics(config, values, ["tas", "pr"])
+        metrics.running_consolidation(running, batch_metrics, configs, batch_size=batch_size)
+        start = stop
+    results = metrics.consolidation(running, configs)
+
+    assert keys[0] == "tas/spatial_power_spectrum_box_start_0_0_grid_spacing_km_12p2"
+    for key in keys:
+        spectrum = results[key]
+        assert isinstance(spectrum, torch.Tensor)
+        assert spectrum.shape == (size // 2, 3)
+        wavenumber = spectrum[:, 0]
+        assert wavenumber[spectrum[:, 1].argmax()].item() == pytest.approx(8 / (size * 12.2))
+        assert wavenumber[spectrum[:, 2].argmax()].item() == pytest.approx(4 / (size * 12.2))
+
+
+def test_spatial_power_spectrum_blurred_prediction_loses_small_scales() -> None:
+    generator = torch.Generator().manual_seed(0)
+    target = torch.randn(4, 1, 64, 64, generator=generator)
+    coarse = torch.nn.functional.avg_pool2d(target, kernel_size=4)
+    output = torch.nn.functional.interpolate(coarse, scale_factor=4, mode="bilinear")
+    metric = metrics.SpatialPowerSpectrum()
+
+    spectrum = metric(target, output)[0]
+
+    ratio = spectrum[:, 2] / spectrum[:, 1]
+    assert (ratio[-8:] < 0.2).all()
+    assert ratio[:2].min() > 0.5
+
+
+def test_spatial_power_spectrum_box_selection() -> None:
+    generator = torch.Generator().manual_seed(0)
+    target = torch.randn(3, 2, 20, 24, generator=generator)
+    output = 2 * target
+    metric = metrics.SpatialPowerSpectrum(box_start=(2, 3), box_end=(9, 18), grid_spacing_km=5.0)
+
+    spectrum = metric(target, output)
+
+    wavenumbers, psd = metrics.radial_power_spectrum(fields=target[:, :, 2:10, 3:19], grid_spacing_km=5.0)
+    assert spectrum.shape == (2, 4, 3)
+    torch.testing.assert_close(spectrum[1, :, 0], wavenumbers)
+    torch.testing.assert_close(spectrum[1, :, 1], psd[:, 1].mean(dim=0))
+    torch.testing.assert_close(spectrum[1, :, 2], 4 * psd[:, 1].mean(dim=0))
+
+
+def test_spatial_power_spectrum_variables_filter() -> None:
+    config = SpatialPowerSpectrumConfig(variables=("pr",))
+    values = torch.zeros(2, 4, 3)
+
+    batch_metrics = metrics.per_variable_metrics(config, values, ["tas", "pr"])
+
+    assert list(batch_metrics) == ["pr/spatial_power_spectrum_box_start_0_0_grid_spacing_km_12p2"]
+    assert SpatialPowerSpectrumConfig.result_kind == "curves"
 
 
 class TestProcessBatchMetric:
