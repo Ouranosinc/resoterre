@@ -14,6 +14,7 @@ from torch.utils import data as td
 
 from resoterre.config import (
     BaseMetricConfig,
+    BasePlotConfig,
     CRCMEmulatorConfig,
     CRCMEmulatorDataConfig,
     CRCMEmulatorLossConfig,
@@ -27,6 +28,7 @@ from resoterre.config import (
 from resoterre.config.metrics import (
     MeanBiasConfig,
     RMSEConfig,
+    SpatialPowerSpectrumConfig,
     TemporalPowerSpectrumConfig,
     TemporalQuantileBiasConfig,
 )
@@ -37,6 +39,7 @@ from resoterre.datasets.crcm.crcm_variables import crcm_variables
 from resoterre.logging_utils import start_root_logger
 from resoterre.pipelines.crcm_emulator import crcm_emulator_training
 from resoterre.pipelines.crcm_emulator.crcm_emulator_zarr import PredictionZarrWriter
+from resoterre.pipelines.crcm_emulator.diagnostics_output import save_diagnostics
 from resoterre.pipelines.crcm_emulator.losses import AsymmetricMAELoss
 from resoterre.pipelines.crcm_emulator.metrics import denormalize_crcm
 
@@ -1136,3 +1139,45 @@ def test_add_gcm_power_spectra_skips_simulations_without_days_in_the_period():
     runner.add_gcm_power_spectra(results=results, dataset=dataset, key=None)
 
     torch.testing.assert_close(results[name], one_simulation_results[name])
+
+
+def test_validation_and_evaluate_report_the_spatial_power_spectrum():
+    spectrum_config = SpatialPowerSpectrumConfig(
+        plot=BasePlotConfig(figure_type="power_spectrum", figure_kwargs={"domain": "spatial"})
+    )
+    names = [spectrum_config.unique_string(variable) for variable in ("tas", "pr")]
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        runner = _two_variable_runner(tmp_dir, CRCMEmulatorLossConfig())
+        training = runner.config.training.model_copy(update={"validation_metrics": [spectrum_config]})
+        inference = runner.config.inference.model_copy(update={"evaluation_metrics": [spectrum_config]})
+        data = runner.config.data.model_copy(
+            update={"validation_periods": {"historical": [datetime(2000, 1, 1), datetime(2000, 3, 4)]}}
+        )
+        runner.config = runner.config.model_copy(update={"data": data, "training": training, "inference": inference})
+        runner.dataset = CRCMEmulatorMockDataset(num_samples=10, tile_size=128, coarsen_factor=4)
+        runner.init_unet()
+        runner.experiment_logger.experiment = MagicMock()
+        data_loader = td.DataLoader(runner.dataset, batch_size=4, shuffle=False)
+        runner.validation_data_loaders = {"historical": data_loader}
+        runner.validation_data_loader = data_loader
+        nb_of_rows = 128 // 2
+
+        # As in NNTraining, which runs validation without gradients; the loop also logs the figures.
+        with torch.no_grad():
+            runner.validation_loop(epoch=1)
+        results = runner.evaluate(data_loader)
+        paths = save_diagnostics(results, Path(tmp_dir), "test_validation", runner.metric_config_mapping)
+
+        for name in names:
+            assert runner.validation_diagnostics[f"{name}_historical"].shape == (nb_of_rows, 3)
+            assert results[name].shape == (nb_of_rows, 3)
+            torch.testing.assert_close(results[name][:, 0], torch.arange(1, nb_of_rows + 1) / (128 * 12.2))
+            assert Path(tmp_dir, f"test_validation_{name.replace('/', '_')}.npy") in paths
+            assert Path(tmp_dir, f"test_validation_{name.replace('/', '_')}.png") in paths
+        logged_figures = [
+            call.kwargs["figure_name"] for call in runner.experiment_logger.experiment.log_figure.call_args_list
+        ]
+        spectrum_figures = [figure for figure in logged_figures if "spatial_power_spectrum" in figure]
+        assert sorted(spectrum_figures) == sorted(f"validation_{name}_historical" for name in names)
+        # No GCM curve for the spatial spectrum until stage 02.
+        assert not runner.gcm_power_spectra

@@ -183,6 +183,11 @@ training:
       box_end: [ 329, 329 ]
       stride: 4
       plot: {figure_type: power_spectrum}
+    # Spatial power spectrum of target and prediction, one per day averaged over the period, on the whole tile by
+    # default (box_start / box_end as above, no stride). grid_spacing_km: 12.2 (0.11 degrees) sets the wavenumber axis.
+    - &spatial_power_spectrum
+      name: spatial_power_spectrum
+      plot: {figure_type: power_spectrum, figure_kwargs: {domain: spatial}}
     # Days per year above a tas threshold in Kelvin (303.15 K = 30 degC): prediction minus target, as a scalar
     # (spatial RMSE of the count bias) and as a map. The threshold is in tas units, so variables limits it to tas.
     - &days_above_threshold {name: days_above_threshold, threshold: 303.15, variables: [ tas ]}
@@ -197,6 +202,7 @@ inference:
     - {name: bias_map, plot: *default_plot}
     - {name: mean_bias}
     - *temporal_power_spectrum
+    - *spatial_power_spectrum
     - *days_above_threshold
     - *days_above_threshold_map
 

@@ -155,5 +155,32 @@ def test_power_spectrum_plot_empty_spectrum_has_no_curves() -> None:
 
     assert len(figure.axes) == 1
     assert figure.axes[0].get_lines() == []
-    assert "not enough days" in figure.axes[0].get_title()
+    assert "not enough points" in figure.axes[0].get_title()
+    plt.close(figure)
+
+
+def test_power_spectrum_plot_spatial_domain_axes() -> None:
+    wavenumber = np.arange(1, 289) / (576 * 12.2)
+    plot_data = np.column_stack([wavenumber, np.random.rand(288, 2) + 0.1])
+
+    figure = nd_plots.power_spectrum_plot(plot_data, "Test", domain="spatial")
+
+    ax = figure.axes[0]
+    wavelength_axis = ax.child_axes[0]
+    spatial_axes = nd_plots.SPECTRUM_AXES["spatial"]
+    assert ax.get_ylabel() == "power spectral density"
+    assert figure.axes[-1].get_xlabel() == "wavenumber [cycles/km]"
+    assert wavelength_axis.get_xlabel() == "wavelength"
+    assert [label.get_text() for label in wavelength_axis.get_xticklabels()] == list(spatial_axes["top_ticks"].values())
+    plt.close(figure)
+
+
+def test_power_spectrum_plot_default_domain_is_temporal() -> None:
+    plot_data = np.column_stack([np.arange(1, 31) / 60, np.random.rand(30, 2) + 0.1])
+
+    figure = nd_plots.power_spectrum_plot(plot_data, "Test")
+
+    assert figure.axes[0].get_ylabel() == "power"
+    assert figure.axes[-1].get_xlabel() == "frequency [cycles/day]"
+    assert figure.axes[0].child_axes[0].get_xlabel() == "period"
     plt.close(figure)

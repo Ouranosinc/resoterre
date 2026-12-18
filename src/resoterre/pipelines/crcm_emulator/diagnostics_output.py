@@ -76,7 +76,7 @@ def save_diagnostics(
     curve_labels: list[str] | None = None,
 ) -> list[Path]:
     """
-    Save the two-dimensional results: maps (e.g. bias maps) in a NetCDF file, and figures when configured.
+    Save the two-dimensional results: maps in a NetCDF file, curves as numpy arrays, figures when configured.
 
     Parameters
     ----------
@@ -101,8 +101,9 @@ def save_diagnostics(
     Notes
     -----
     The NetCDF file ``<prefix>_diagnostics.nc`` has one variable per map, named ``<variable>_<metric>_<key>``, with
-    dimensions (rlat, rlon). It is not written when there are no maps. The figures are saved as
-    ``<prefix>_<variable>_<metric>_<key>.png``.
+    dimensions (rlat, rlon). It is not written when there are no maps. Each ``"curves"`` result is saved unsmoothed
+    as ``<prefix>_<variable>_<metric>_<key>.npy``, of shape (N, 1 + curves), whatever its plot config. The figures
+    are saved as ``<prefix>_<variable>_<metric>_<key>.png``.
     """
     two_dimensional_results = {
         name: value.detach().cpu().numpy() if isinstance(value, torch.Tensor) else np.asarray(value)
@@ -112,12 +113,15 @@ def save_diagnostics(
     if not two_dimensional_results:
         return []
     maps = {}
+    curves = {}
     for name, data in two_dimensional_results.items():
         kind = "map"
         if name in metric_mapping:
             kind = metric_mapping[name].result_kind
         if kind == "map":
             maps[name] = data
+        if kind == "curves":
+            curves[name] = data
     output_directory.mkdir(parents=True, exist_ok=True)
     paths = []
     if maps:
@@ -134,6 +138,10 @@ def save_diagnostics(
         path_netcdf = Path(output_directory, f"{prefix}_diagnostics.nc")
         dataset.to_netcdf(path_netcdf, engine="h5netcdf")
         paths.append(path_netcdf)
+    for name, data in curves.items():
+        path_curves = Path(output_directory, f"{prefix}_{file_safe_name(name)}.npy")
+        np.save(path_curves, data)
+        paths.append(path_curves)
     for name, data in two_dimensional_results.items():
         if metric_mapping.get(name) is None:
             continue
