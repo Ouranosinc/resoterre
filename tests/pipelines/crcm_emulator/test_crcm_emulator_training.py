@@ -1478,3 +1478,23 @@ def test_evaluate_by_key_reports_reservoir_metrics_per_variable(tmp_path: Path) 
     distribution = results["tas/spatio_temporal_distribution_reservoir_size_100_historical"]
     assert distribution.shape == (2, 8 * 128 * 128)
     assert not [name for name in results if name.startswith("_reservoir")]
+
+
+def test_plot_data_transform_follows_the_result_kind_not_the_shape():
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        runner = _two_variable_runner(tmp_dir, CRCMEmulatorLossConfig())
+    spectrum_name = f"{SpatialPowerSpectrumConfig().unique_string('tas')}_historical"
+    distribution_config = SpatioTemporalDistributionConfig(reservoir_size=100)
+    distribution_name = f"{distribution_config.unique_string('tas')}_historical"
+    runner.metric_config_mapping = {spectrum_name: SpatialPowerSpectrumConfig(), distribution_name: distribution_config}
+    # A spectrum of a box 4 pixels wide has 2 rows, the same first dimension as target and output samples.
+    two_row_spectrum = torch.rand(2, 4)
+    samples = torch.rand(2, 100)
+
+    spectrum_plot_data = runner.plot_data_transform(two_row_spectrum, name=spectrum_name)
+    samples_plot_data = runner.plot_data_transform(samples, name=distribution_name)
+
+    assert isinstance(spectrum_plot_data, np.ndarray)
+    np.testing.assert_array_equal(spectrum_plot_data, two_row_spectrum.numpy())
+    assert [side["label"] for side in samples_plot_data] == ["Target", "Output"]
+    np.testing.assert_array_equal(samples_plot_data[1]["data"], samples[1].numpy())

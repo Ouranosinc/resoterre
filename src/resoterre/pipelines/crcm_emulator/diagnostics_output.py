@@ -68,6 +68,36 @@ def diagnostic_title(name: str) -> str:
     return f"{name} [{units}]" if units else name
 
 
+def diagnostic_plot_data(data: np.ndarray, result_kind: str) -> Any:
+    """
+    Get the data passed to the figure function of a result, from the kind of result.
+
+    Parameters
+    ----------
+    data : np.ndarray
+        Result values.
+    result_kind : str
+        ``result_kind`` of the metric configuration.
+
+    Returns
+    -------
+    Any
+        For ``"distributions_samples"`` (target and output samples, shape (2, samples)), the two sides of the violin
+        plot; otherwise ``data`` unchanged.
+
+    Notes
+    -----
+    The choice follows the metric configuration, not the shape: a power spectrum can also have 2 rows.
+    """
+    if result_kind != "distributions_samples":
+        return data
+    violin_sides = [
+        {"data": data[0, :], "side": "low", "color": "red", "label": "Target"},
+        {"data": data[1, :], "side": "high", "color": "dodgerblue", "label": "Output"},
+    ]
+    return violin_sides
+
+
 def diagnostic_plot_kwargs(name: str, figure_type: str | None) -> dict[str, str]:
     """
     Get the keyword arguments for the diagnostic plot of a result.
@@ -175,15 +205,10 @@ def save_diagnostics(
         figure_kwargs = dict(metric_config.plot.figure_kwargs)
         if curve_labels is not None and metric_config.result_kind == "curves":
             figure_kwargs["labels"] = curve_labels
-        if metric_config.plot.figure_type == "violin_plot":
-            # ToDo: this should be an object method somewhere else
-            data = [
-                {"data": data[0, :], "side": "low", "color": "red", "label": "Target"},
-                {"data": data[1, :], "side": "high", "color": "dodgerblue", "label": "Output"},
-            ]
+        plot_data = diagnostic_plot_data(data=data, result_kind=metric_config.result_kind)
         figure = figure_dispatcher(
             figure_type=metric_config.plot.figure_type,
-            data=data,
+            data=plot_data,
             title=diagnostic_title(name),
             figure_kwargs={
                 **figure_kwargs,

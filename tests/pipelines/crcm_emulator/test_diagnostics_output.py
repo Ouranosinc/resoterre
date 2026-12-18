@@ -13,6 +13,7 @@ from resoterre.config.metrics import (
 )
 from resoterre.pipelines.crcm_emulator import diagnostics_output
 from resoterre.pipelines.crcm_emulator.diagnostics_output import (
+    diagnostic_plot_data,
     diagnostic_title,
     save_diagnostics,
     variable_units,
@@ -154,3 +155,14 @@ def test_save_diagnostics_spatio_temporal_distributions(tmp_path):
     config = SpatioTemporalDistributionConfig(reservoir_size=100, plot=BasePlotConfig(figure_type="violin_plot"))
     save_diagnostics(results, tmp_path, "baseline", {"tas/spatio_temporal_distribution": config})
     assert Path(tmp_path, "baseline_tas_spatio_temporal_distribution.png").is_file()
+
+
+def test_diagnostic_plot_data_converts_only_distribution_samples():
+    two_rows = np.arange(8.0).reshape(2, 4)
+
+    curves = diagnostic_plot_data(data=two_rows, result_kind="curves")
+    samples = diagnostic_plot_data(data=two_rows, result_kind="distributions_samples")
+
+    assert curves is two_rows
+    assert [side["side"] for side in samples] == ["low", "high"]
+    np.testing.assert_array_equal(samples[0]["data"], two_rows[0])

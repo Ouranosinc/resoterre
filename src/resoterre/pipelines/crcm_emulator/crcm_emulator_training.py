@@ -30,7 +30,7 @@ from resoterre.pipelines.crcm_emulator.crcm_emulator_workflow import (
     crcm_emulator_parse_config,
 )
 from resoterre.pipelines.crcm_emulator.crcm_emulator_zarr import PredictionZarrWriter
-from resoterre.pipelines.crcm_emulator.diagnostics_output import diagnostic_plot_kwargs
+from resoterre.pipelines.crcm_emulator.diagnostics_output import diagnostic_plot_data, diagnostic_plot_kwargs
 from resoterre.pipelines.crcm_emulator.experiment_logger import config_to_experiment_parameters
 from resoterre.pipelines.crcm_emulator.losses import AVAILABLE_LOSSES, AsymmetricMAELoss, Loss
 from resoterre.pipelines.crcm_emulator.metrics import (
@@ -1128,29 +1128,27 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
                 self.interpolation_baseline_metrics, step=self.total_iterations, epoch=epoch
             )
 
-    def plot_data_transform(self, plot_data: Any) -> Any:
+    def plot_data_transform(self, plot_data: Any, name: str) -> Any:
         """
-        Transform the plot data before visualization.
+        Transform the plot data before visualization, according to the result kind of its metric configuration.
 
         Parameters
         ----------
         plot_data : Any
             The raw plot data.
+        name : str
+            Name of the result, a key of ``metric_config_mapping``.
 
         Returns
         -------
         Any
-            The transformed plot data.
+            The transformed plot data, see ``diagnostic_plot_data``.
         """
         if isinstance(plot_data, torch.Tensor):
             plot_data = plot_data.numpy()
-        if plot_data.shape[0] == 2:
-            # This is hacky, will need objects to truly determine the required transformation
-            plot_data = [
-                {"data": plot_data[0, :], "side": "low", "color": "red", "label": "Target"},
-                {"data": plot_data[1, :], "side": "high", "color": "dodgerblue", "label": "Output"},
-            ]
-        return plot_data
+        result_kind = self.metric_config_mapping[name].result_kind
+        transformed_data = diagnostic_plot_data(data=plot_data, result_kind=result_kind)
+        return transformed_data
 
     def diagnostic_plot_kwargs(self, name: str, figure_type: str) -> dict[str, Any]:
         """
