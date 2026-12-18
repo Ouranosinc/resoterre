@@ -550,6 +550,8 @@ def test_log_validation_metrics_to_experiment_local_figure():
                 )
             },
             total_iterations=0,
+            plot_data_transform=lambda x: x.numpy(),
+            diagnostic_plot_kwargs=lambda name, figure_type: {"title": name},
         )
         open_figures_before = plt.get_fignums()
         training_utils.NNTraining.log_validation_metrics_to_experiment(dummy_class, epoch=1)  # type: ignore[arg-type]

@@ -33,14 +33,14 @@ def test_crcm_emulator_metrics_mapping():
             validation_metrics=[
                 RMSEConfig(),
                 BiasMapConfig(),
-                TemporalQuantileBiasConfig(variables=["tas"], quantile=0.75),
-                TemporalQuantileBiasConfig(variables=["pr"], quantile=0.99),
+                TemporalQuantileBiasConfig(variables=["tas"], reservoir_size=1000, quantile=0.75),
+                TemporalQuantileBiasConfig(variables=["pr"], reservoir_size=1000, quantile=0.99),
             ]
         ),
         inference=CRCMEmulatorInferenceConfig(
             evaluation_metrics=[
                 BiasMapConfig(),
-                TemporalQuantileBiasConfig(variables=["tas"], quantile=0.25),
+                TemporalQuantileBiasConfig(variables=["tas"], reservoir_size=1000, quantile=0.25),
             ]
         ),
     )
@@ -48,8 +48,10 @@ def test_crcm_emulator_metrics_mapping():
     assert len(mapping) == 26
     assert isinstance(mapping["rmse"], RMSEConfig)
     assert isinstance(mapping["tas/bias_map"], BiasMapConfig)
-    assert isinstance(mapping["pr/temporal_quantile_bias_quantile_0p99_historical"], TemporalQuantileBiasConfig)
-    assert "tas/temporal_quantile_bias_quantile_0p99_historical" not in mapping
+    assert isinstance(
+        mapping["pr/temporal_quantile_bias_reservoir_size_1000_quantile_0p99_historical"], TemporalQuantileBiasConfig
+    )
+    assert "tas/temporal_quantile_bias_reservoir_size_1000_quantile_0p99_historical" not in mapping
 
 
 def test_crcm_to_zarr_from_config_init():

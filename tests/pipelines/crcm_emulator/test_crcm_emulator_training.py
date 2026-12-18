@@ -14,31 +14,42 @@ from torch.utils import data as td
 
 from resoterre.config import (
     BaseMetricConfig,
+    BasePlotConfig,
     CRCMEmulatorConfig,
     CRCMEmulatorDataConfig,
+    CRCMEmulatorInferenceConfig,
     CRCMEmulatorLossConfig,
     CRCMEmulatorModelConfig,
     CRCMEmulatorPathsConfig,
     CRCMEmulatorPreprocessingConfig,
     CRCMEmulatorSourcePreprocessingConfig,
     CRCMEmulatorTrainingConfig,
+    ExperimentLoggerConfig,
     OptimizerConfig,
 )
 from resoterre.config.metrics import (
     MeanBiasConfig,
     RMSEConfig,
+    SpatioTemporalDistributionConfig,
     TemporalPowerSpectrumConfig,
     TemporalQuantileBiasConfig,
+    TemporalQuantileBiasMapConfig,
 )
 from resoterre.config.metrics_climate import DaysAboveThresholdConfig
 from resoterre.data_generators.crcm_emulator_mock_dataset import CRCMEmulatorMockDataset
+from resoterre.data_management.data_io import SampleReservoir
 from resoterre.data_management.timeseries import MultiTimeseries
 from resoterre.datasets.crcm.crcm_variables import crcm_variables
 from resoterre.logging_utils import start_root_logger
+from resoterre.ml.network_manager import NeuralNetworksManager
+from resoterre.ml.neural_networks_unet import UNet
 from resoterre.pipelines.crcm_emulator import crcm_emulator_training
 from resoterre.pipelines.crcm_emulator.crcm_emulator_zarr import PredictionZarrWriter
 from resoterre.pipelines.crcm_emulator.losses import AsymmetricMAELoss
-from resoterre.pipelines.crcm_emulator.metrics import denormalize_crcm
+from resoterre.pipelines.crcm_emulator.metrics import (
+    RunningMetrics,
+    denormalize_crcm,
+)
 
 
 def test_crcm_emulator_training():
@@ -120,7 +131,7 @@ def test_crcm_emulator_training_with_non_tensor_batch_metrics():
             training=CRCMEmulatorTrainingConfig(
                 nb_of_epochs=2,
                 device="cpu",
-                validation_metrics=[TemporalQuantileBiasConfig(variables=["tas"], quantile=0.95)],
+                validation_metrics=[TemporalQuantileBiasConfig(variables=["tas"], reservoir_size=1000, quantile=0.95)],
             ),
         )
         _ = start_root_logger(basic_config_args={"filename": Path(tmp_dir, "training.log")})
@@ -157,8 +168,8 @@ def test_crcm_emulator_training_with_non_tensor_batch_metrics():
         assert Path(config.paths.output, "test_epoch_001_latest.pth").is_file()
         assert Path(config.paths.output, "test_epoch_001_best.pth").is_file()
         results = json.loads(Path(config.paths.output, "test_training_results.json").read_text())
-        assert "BestVal tas/temporal_quantile_bias_quantile_0p95_historical" in results
-        assert "BestVal pr/temporal_quantile_bias_quantile_0p95_historical" not in results
+        assert "BestVal tas/temporal_quantile_bias_reservoir_size_1000_quantile_0p95_historical" in results
+        assert "BestVal pr/temporal_quantile_bias_reservoir_size_1000_quantile_0p95_historical" not in results
 
 
 def test_crcm_emulator_training_resume():
@@ -317,7 +328,7 @@ def test_crcm_emulator_test_evaluation_reports_test_metrics():
             # float and int are used to identify scalar metrics
             assert all(isinstance(v, (int, float)) for v in results.values())
             assert set(results) == expected
-            assert runner.running_validation_metrics == {}
+            assert runner.running_validation_metrics.running_metrics == {}
             assert len(runner.validation_metrics) == 0
 
 
@@ -581,10 +592,9 @@ def test_crcm_emulator_figure_channel_names_exclude_mask():
 
 
 def test_crcm_emulator_consolidation_weights_losses_by_batch_size():
-
     runner = SimpleNamespace(
         config=SimpleNamespace(data=SimpleNamespace(crcm_variables=["tas"])),
-        running_validation_metrics={},
+        running_validation_metrics=RunningMetrics(),
         validation_metrics=MultiTimeseries(),
         validation_diagnostics={},
         validation_data_loaders={},
@@ -596,7 +606,7 @@ def test_crcm_emulator_consolidation_weights_losses_by_batch_size():
         metrics = {"mse_loss": torch.tensor(value), "some_other_metric": torch.tensor(value)}
         consolidator.running_consolidation(runner, metrics, {}, batch_size)  # type: ignore[arg-type]
     consolidator.consolidation(runner)  # type: ignore[arg-type]
-    assert runner.running_validation_metrics == {}
+    assert runner.running_validation_metrics.running_metrics == {}
     assert runner.validation_metrics["mse_loss"].values == [pytest.approx(100 / 129)]
     # metrics that are not sample-averaged losses are a plain mean over batches
     assert runner.validation_metrics["some_other_metric"].values == [pytest.approx(50.0)]
@@ -628,9 +638,9 @@ def test_crcm_emulator_metrics_use_denormalized_data_but_losses_do_not():
         class RecordMetric:
             allow_per_batch_evaluation = True
 
-            def __call__(self, target: torch.Tensor, output: torch.Tensor) -> torch.Tensor:
-                seen["target"] = target
-                return target.amax(dim=(0, 2, 3))
+            def __call__(self, target_data: torch.Tensor, output: torch.Tensor) -> torch.Tensor:
+                seen["target"] = target_data
+                return target_data.amax(dim=(0, 2, 3))
 
         class RecordMetricConfig(BaseMetricConfig):
             name: Literal["record"] = "record"
@@ -643,7 +653,7 @@ def test_crcm_emulator_metrics_use_denormalized_data_but_losses_do_not():
         assert tas.normalize_min is not None and tas.normalize_max is not None
         assert seen["target"].min() >= tas.normalize_min
         assert seen["target"].max() <= tas.normalize_max
-        assert set(runner.running_validation_metrics) >= {"tas/record", "mae_loss"}
+        assert set(runner.running_validation_metrics.running_metrics) >= {"tas/record", "mae_loss"}
 
 
 def test_crcm_emulator_custom_emission_names_set_linear_inputs():
@@ -716,9 +726,9 @@ def test_crcm_emulator_celsius_target_normalization_is_denormalized_to_kelvin():
         class RecordMetric:
             allow_per_batch_evaluation = True
 
-            def __call__(self, target: torch.Tensor, output: torch.Tensor) -> torch.Tensor:
-                seen["target"] = target
-                return target.amax(dim=(0, 2, 3))
+            def __call__(self, target_data: torch.Tensor, output: torch.Tensor) -> torch.Tensor:
+                seen["target"] = target_data
+                return target_data.amax(dim=(0, 2, 3))
 
         class RecordMetricConfig(BaseMetricConfig):
             name: Literal["record"] = "record"
@@ -995,6 +1005,105 @@ def test_crcm_emulator_evaluate_saves_predictions():
         np.testing.assert_allclose(saved["pr"].values[2], expected[1], rtol=1e-4)
 
 
+def test_reservoir_based_validation_metric_figures():
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        config = CRCMEmulatorConfig(
+            experiment_name="test",
+            preprocessing=CRCMEmulatorPreprocessingConfig(
+                gcm=CRCMEmulatorSourcePreprocessingConfig(path=Path(tmp_dir)),
+                crcm=CRCMEmulatorSourcePreprocessingConfig(path=Path(tmp_dir)),
+            ),
+            data=CRCMEmulatorDataConfig(
+                crcm_variables=["tas", "pr"],
+                emission_names=[],
+                training_periods={
+                    "historical": [datetime(1951, 1, 1), datetime(1984, 12, 31)],
+                    "future": [datetime(2015, 1, 1), datetime(2069, 12, 31)],
+                },
+                validation_periods={
+                    "historical": [datetime(1985, 1, 1), datetime(1999, 12, 31)],
+                    "future": [datetime(2070, 1, 1), datetime(2084, 12, 31)],
+                },
+            ),
+            training=CRCMEmulatorTrainingConfig(
+                validation_metrics=[
+                    SpatioTemporalDistributionConfig(
+                        reservoir_size=1000,
+                        plot=BasePlotConfig(figure_type="violin_plot", figure_kwargs={"sampling_threshold": 5}),
+                    ),
+                    TemporalQuantileBiasMapConfig(
+                        reservoir_size=1000,
+                        quantile=0.75,
+                        plot=BasePlotConfig(figure_type="nd_plot", figure_kwargs={"reverse_i": True}),
+                    ),
+                ]
+            ),
+            logger=ExperimentLoggerConfig(disabled=True, offline_directory=Path(tmp_dir)),
+        )
+        runner = crcm_emulator_training.CRCMEmulatorTrainingFromConfig(config=config)
+        # Overwriting UNet for test
+        runner.models["UNet"] = UNet(
+            in_channels=3,
+            out_channels=2,
+            kernel_size=3,
+            initial_nb_of_hidden_channels=8,
+            depth=2,
+            resolution_increase_layers=2,
+            go_to_1x1=True,
+            h_in=32,
+            w_in=32,
+            linear_size=2,
+            reduction_ratio=None,
+            linear_embedding_sizes=[32, 64],
+        )
+        runner.optimizers["UNet"] = NeuralNetworksManager.optimizer_setup(
+            runner.models["UNet"].parameters(), runner.config.optimizer
+        )
+        for _ in range(2):
+            item = {
+                "input_first_block": torch.rand((4, 3, 32, 32)),
+                "target": torch.rand((4, 2, 128, 128)),
+                "month": torch.randint(1, 13, (4,)),
+                "day": torch.randint(1, 32, (4,)),
+            }
+            runner.validation_step(item)
+        assert "_reservoir_1000" in runner.running_validation_metrics.running_metrics
+        assert len(runner.running_validation_metrics.running_metrics["_reservoir_1000"]) == 2
+        assert len(runner.running_validation_metrics.running_metrics["_reservoir_1000"][0]) == 2
+        assert isinstance(runner.running_validation_metrics.running_metrics["_reservoir_1000"][0][0], SampleReservoir)
+        assert runner.running_validation_metrics.running_metrics["_reservoir_1000"][0][0].n_seen == 8
+        key = "spatio_temporal_distribution_reservoir_size_1000"
+        assert key in runner.running_validation_metrics.shared_states
+        assert runner.running_validation_metrics.shared_states[key] == "_reservoir_1000"
+        key = "temporal_quantile_bias_map_reservoir_size_1000_quantile_0p75"
+        assert key in runner.running_validation_metrics.shared_states
+        assert runner.running_validation_metrics.shared_states[key] == "_reservoir_1000"
+        runner.consolidation("historical")
+        key = "tas/spatio_temporal_distribution_reservoir_size_1000_historical"
+        assert key in runner.validation_diagnostics
+        assert runner.validation_diagnostics[key].shape == (2, 128 * 128 * 8)
+        key = "tas/temporal_quantile_bias_map_reservoir_size_1000_quantile_0p75_historical"
+        assert key in runner.validation_diagnostics
+        assert runner.validation_diagnostics[key].shape == (128, 128)
+        key = "pr/temporal_quantile_bias_map_reservoir_size_1000_quantile_0p75_historical"
+        assert key in runner.validation_diagnostics
+        assert runner.validation_diagnostics[key].shape == (128, 128)
+        # runner.validation_consolidate()
+        runner.log_validation_metrics_to_experiment(epoch=1)
+        assert Path(
+            tmp_dir, "validation_tas-spatio_temporal_distribution_reservoir_size_1000_historical-0.png"
+        ).is_file()
+        assert Path(
+            tmp_dir, "validation_pr-spatio_temporal_distribution_reservoir_size_1000_historical-0.png"
+        ).is_file()
+        assert Path(
+            tmp_dir, "validation_tas-temporal_quantile_bias_map_reservoir_size_1000_quantile_0p75_historical-0.png"
+        ).is_file()
+        assert Path(
+            tmp_dir, "validation_pr-temporal_quantile_bias_map_reservoir_size_1000_quantile_0p75_historical-0.png"
+        ).is_file()
+
+
 class _FakeGCMDataset:
     """GCM zarr stand-in: cell (ci, cj) holds a sine of frequency index 1 + (ci % 4) * 4 + (cj % 4) over 64 days."""
 
@@ -1136,3 +1245,64 @@ def test_add_gcm_power_spectra_skips_simulations_without_days_in_the_period():
     runner.add_gcm_power_spectra(results=results, dataset=dataset, key=None)
 
     torch.testing.assert_close(results[name], one_simulation_results[name])
+
+
+def test_evaluate_by_key_reports_reservoir_metrics_per_variable(tmp_path: Path) -> None:
+    config = CRCMEmulatorConfig(
+        experiment_name="test",
+        preprocessing=CRCMEmulatorPreprocessingConfig(
+            gcm=CRCMEmulatorSourcePreprocessingConfig(path=tmp_path),
+            crcm=CRCMEmulatorSourcePreprocessingConfig(path=tmp_path),
+        ),
+        data=CRCMEmulatorDataConfig(crcm_variables=["tas"], emission_names=[]),
+        inference=CRCMEmulatorInferenceConfig(
+            evaluation_metrics=[
+                TemporalQuantileBiasConfig(reservoir_size=100, quantile=0.75),
+                TemporalQuantileBiasMapConfig(reservoir_size=100, quantile=0.75),
+                SpatioTemporalDistributionConfig(reservoir_size=100),
+            ]
+        ),
+        logger=ExperimentLoggerConfig(disabled=True, offline_directory=tmp_path),
+    )
+    runner = crcm_emulator_training.CRCMEmulatorTrainingFromConfig(config=config)
+    runner.models["UNet"] = UNet(
+        in_channels=3,
+        out_channels=1,
+        kernel_size=3,
+        initial_nb_of_hidden_channels=8,
+        depth=2,
+        resolution_increase_layers=2,
+        go_to_1x1=True,
+        h_in=32,
+        w_in=32,
+        linear_size=2,
+        reduction_ratio=None,
+        linear_embedding_sizes=[32, 64],
+    )
+    batches = []
+    for _ in range(2):
+        batch = {
+            "input_first_block": torch.rand((4, 3, 32, 32)),
+            "target": torch.rand((4, 1, 128, 128)),
+            "month": torch.randint(1, 13, (4,)),
+            "day": torch.randint(1, 32, (4,)),
+        }
+        batches.append(batch)
+
+    class DummyIterableDataset(td.IterableDataset):  # type: ignore[misc]
+        def __init__(self, batches: list[Any]) -> None:
+            self.batches = batches
+
+        def __iter__(self) -> Any:
+            return iter(self.batches)
+
+    data_loader = td.DataLoader(DummyIterableDataset(batches), batch_size=None)
+
+    results = runner.evaluate_by_key({"historical": data_loader})
+
+    assert isinstance(results["tas/temporal_quantile_bias_reservoir_size_100_quantile_0p75_historical"], float)
+    quantile_map = results["tas/temporal_quantile_bias_map_reservoir_size_100_quantile_0p75_historical"]
+    assert quantile_map.shape == (128, 128)
+    distribution = results["tas/spatio_temporal_distribution_reservoir_size_100_historical"]
+    assert distribution.shape == (2, 8 * 128 * 128)
+    assert not [name for name in results if name.startswith("_reservoir")]

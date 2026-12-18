@@ -25,13 +25,14 @@ import math
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping
 from functools import cache
+from itertools import chain
 from typing import Any, Protocol
 
 import numpy as np
 import torch
-from fastdigest import TDigest
 
 from resoterre.config import BaseMetricConfig
+from resoterre.data_management.data_io import SampleReservoir
 from resoterre.datasets.crcm.crcm_variables import crcm_variables, from_target_units, is_unit_only_normalization
 from resoterre.pipelines.crcm_emulator.losses import LOSS_METRIC_NAMES
 
@@ -126,9 +127,7 @@ def metrics_to_floats(metrics: dict[str, torch.Tensor]) -> dict[str, float]:
     return dict(zip(metrics.keys(), values, strict=True))
 
 
-def per_variable_metrics(
-    config: BaseMetricConfig, values: torch.Tensor | np.ndarray | float, variable_names: list[str]
-) -> dict[str, torch.Tensor | np.ndarray]:
+def per_variable_metrics(config: BaseMetricConfig, values: Any, variable_names: list[str]) -> dict[str, torch.Tensor]:
     """
     Split a metric computed for each variable into one scalar metric per variable.
 
@@ -136,24 +135,99 @@ def per_variable_metrics(
     ----------
     config : BaseMetricConfig
         Metric configuration containing the name of the metric.
-    values : torch.Tensor | np.ndarray | float
+    values : Any
         Metric values with variables on the first axis. Any remaining dimensions are preserved per variable.
     variable_names : list[str]
         Names of the variables, in channel order.
 
     Returns
     -------
-    dict[str, torch.Tensor | np.ndarray]
+    dict[str, Any]
         Per-variable metrics, named ``<variable>/<metric>`` (e.g. ``tas/rmse``), so that Comet groups metrics by
         variable.
     """
     if isinstance(values, (float, int)):
         values = np.array([values])
+    if isinstance(values, tuple):
+        # Currently this only happens with (torch.Tensor, torch.Tensor).
+        per_variable_dict = {}
+        for item in values:
+            item_dict = {
+                f"{config.unique_string(variable_name)}": value
+                for variable_name, value in zip(variable_names, item, strict=True)
+                if not config.variables or variable_name in config.variables
+            }
+            for key, value in item_dict.items():
+                if key not in per_variable_dict:
+                    per_variable_dict[key] = [np.array(value, ndmin=1)]
+                else:
+                    per_variable_dict[key].append(np.array(value, ndmin=1))
+        return {key: tuple(values) for key, values in per_variable_dict.items()}
     return {
         f"{config.unique_string(variable_name)}": value
         for variable_name, value in zip(variable_names, values, strict=True)
         if not config.variables or variable_name in config.variables
     }
+
+
+def process_batch_metric(
+    metrics: dict[str, Any],
+    metric_config: BaseMetricConfig,
+    metric_fn: Any,
+    metric_kwargs: dict[str, torch.Tensor],
+    variable_names: list[str] | None = None,
+    metric_config_mapping: dict[str, BaseMetricConfig] | None = None,
+) -> bool:
+    """
+    Process a metric for a batch.
+
+    Parameters
+    ----------
+    metrics : dict[str, Any]
+        Dictionary to store the computed metrics. Modified in-place by this function.
+    metric_config : BaseMetricConfig
+        Configuration object for the metric.
+    metric_fn : Any
+        Function to compute the metric.
+    metric_kwargs : dict[str, torch.Tensor]
+        Keyword arguments to pass to the metric function.
+    variable_names : list[str], optional
+        List of variable names corresponding to the metric values.
+    metric_config_mapping : dict[str, BaseMetricConfig], optional
+        Mapping from shared running state names to their corresponding metric configurations.
+
+    Returns
+    -------
+    bool
+        True if the metric was processed, False if it was skipped due to shared running state.
+    """
+    variable_names = variable_names or []
+    allow_per_batch_evaluation = getattr(metric_fn, "allow_per_batch_evaluation", True)
+    shared_name = getattr(metric_fn, "shared_running_state_name", None)
+    if shared_name is not None and shared_name in metrics:
+        # already computed for this shared running state, skip processing
+        metrics[metric_config.unique_string()] = shared_name
+        return False
+    batch_metric_values = metric_fn(**metric_kwargs)
+    if allow_per_batch_evaluation:
+        metrics.update(per_variable_metrics(metric_config, batch_metric_values, variable_names))
+    elif shared_name is not None:
+        if metric_config_mapping is not None:
+            metric_config_mapping[shared_name] = metric_config
+        metrics[shared_name] = batch_metric_values
+        # Consider creating a ConsolidationPlaceholder(shared_name) class to make this more explicit.
+        metrics[metric_config.unique_string()] = shared_name  # Placeholder for consolidation
+    else:
+        metrics[metric_config.unique_string()] = batch_metric_values
+    return True
+
+
+class RunningMetrics:
+    """Class to manage running metrics."""
+
+    def __init__(self) -> None:
+        self.running_metrics: dict[str, Any] = {}
+        self.shared_states: dict[str, str] = {}
 
 
 # (Accumulated object, Accumulated weight) stored for each metric
@@ -480,92 +554,163 @@ class ExtremumReducer:
         return value
 
 
-class TDigestMapReducer:
+class SampleReservoirReducer:
     """
-    Update TDigest batches for maps.
+    Update sample reservoir batches.
 
     Parameters
     ----------
-    quantile : float
-        Quantile to compute, e.g., 0.5 for the median.
+    reservoir_size : int
+        Maximum number of samples to store in the reservoir.
     """
 
-    def __init__(self, quantile: float) -> None:
-        self.quantile = quantile
+    def __init__(self, reservoir_size: int):
+        self.reservoir_size = reservoir_size
 
-    def accumulate(self, state: ReducerState | None, batch_value: torch.Tensor, batch_size: int) -> ReducerState:
+    def accumulate(
+        self, state: ReducerState | None, batch_value: tuple[torch.Tensor, torch.Tensor], batch_size: int
+    ) -> ReducerState:
         """
-        Add a batch value to the running total.
+        Update the sample reservoir with the current batch.
 
         Parameters
         ----------
         state : ReducerState or None
-            Current total and placeholder weight, or ``None`` for the first batch.
-        batch_value : torch.Tensor
-            Metric value computed for this batch.
+            Current reservoirs and placeholder weight, or ``None`` for the first batch.
+        batch_value : tuple[torch.Tensor, torch.Tensor]
+            Target and output data for this batch.
         batch_size : int
             Number of samples in the batch; not used by this reducer.
 
         Returns
         -------
         ReducerState
-            Updated total and placeholder weight.
+            Updated reservoirs and placeholder weight.
         """
         if state is None:
-            return batch_value, 1.0
-        updated_metric = (
-            np.empty_like(batch_value[0], dtype=object),
-            np.empty_like(batch_value[1], dtype=object),
-        )
-        for index, _ in np.ndenumerate(batch_value[0]):
-            updated_metric[0][index] = state[0][0][index].merge(batch_value[0][index])
-            updated_metric[1][index] = state[0][1][index].merge(batch_value[1][index])
-        return updated_metric, 1.0
+            target_reservoir = SampleReservoir(
+                (self.reservoir_size,) + batch_value[0].shape[1:], dtype=torch.float32, seed=42, device="cpu"
+            )
+            output_reservoir = SampleReservoir(
+                (self.reservoir_size,) + batch_value[1].shape[1:], dtype=torch.float32, seed=42, device="cpu"
+            )
+        else:
+            target_reservoir, output_reservoir = state[0]
+        new_target, new_output = batch_value
+        target_reservoir.update(new_target)
+        output_reservoir.update(new_output)
+        return (target_reservoir, output_reservoir), 1.0
 
-    def finalize(self, state: ReducerState) -> torch.Tensor:
+    def finalize(self, state: ReducerState) -> Any:
         """
-        Return the accumulated total.
+        Finalize the sample reservoir and return the stored samples.
 
         Parameters
         ----------
         state : ReducerState
-            Accumulated total and placeholder weight.
+            Current reservoirs and placeholder weight.
 
         Returns
         -------
-        torch.Tensor
-            Quantile bias computed from the accumulated TDigest states.
+        Any
+            Target and output samples from the reservoir.
         """
-        target_quantile_values = np.empty_like(state[0][0], dtype=float)
-        output_quantile_values = np.empty_like(state[0][1], dtype=float)
-        for index, _ in np.ndenumerate(state[0][0]):
-            target_quantile_values[index] = state[0][0][index].quantile(self.quantile)
-            output_quantile_values[index] = state[0][1][index].quantile(self.quantile)
-        quantile_bias = output_quantile_values - target_quantile_values
-        return torch.from_numpy(quantile_bias.astype(np.float32))
+        return state[0]
 
 
-class TDigestReducer(TDigestMapReducer):
-    """Update TDigest batches."""
+class SampleReservoirQuantileBiasMapReducer(SampleReservoirReducer):
+    """
+    Sample reservoir reducer for quantile bias maps.
+
+    Parameters
+    ----------
+    reservoir_size : int
+        Maximum number of samples to store in the reservoir.
+    quantile : float
+        Quantile to compute for the bias map.
+    """
+
+    def __init__(self, reservoir_size: int, quantile: float):
+        super().__init__(reservoir_size)
+        self.quantile = quantile
 
     def finalize(self, state: ReducerState) -> torch.Tensor:
         """
-        Return the accumulated total.
+        Finalize the sample reservoir and compute the quantile bias map.
 
         Parameters
         ----------
         state : ReducerState
-            Accumulated total and placeholder weight.
+            Current reservoirs and placeholder weight.
 
         Returns
         -------
         torch.Tensor
-            Quantile bias computed from the accumulated TDigest states.
+            Quantile bias map computed as the difference between output and target quantiles.
         """
-        quantile_bias_map = super().finalize(state)
-        # Average over the last two dimensions to get a single bias per variable.
-        quantile_bias = quantile_bias_map.mean(-2).mean(-1)
-        return quantile_bias
+        target_reservoir, output_reservoir = state[0]
+        target_quantile = torch.quantile(target_reservoir.samples, dim=0, q=self.quantile)
+        output_quantile = torch.quantile(output_reservoir.samples, dim=0, q=self.quantile)
+        return output_quantile - target_quantile
+
+
+class SampleReservoirQuantileBiasReducer(SampleReservoirReducer):
+    """
+    Sample reservoir reducer for quantile bias.
+
+    Parameters
+    ----------
+    reservoir_size : int
+        Maximum number of samples to store in the reservoir.
+    quantile : float
+        Quantile to compute for the bias.
+    """
+
+    def __init__(self, reservoir_size: int, quantile: float):
+        super().__init__(reservoir_size)
+        self.quantile = quantile
+
+    def finalize(self, state: ReducerState) -> torch.Tensor:
+        """
+        Finalize the sample reservoir and compute the quantile bias.
+
+        Parameters
+        ----------
+        state : ReducerState
+            Current reservoirs and placeholder weight.
+
+        Returns
+        -------
+        torch.Tensor
+            Quantile bias computed as the mean difference between output and target quantiles.
+        """
+        target_reservoir, output_reservoir = state[0]
+        target_quantile = torch.quantile(target_reservoir.samples, dim=0, q=self.quantile)
+        output_quantile = torch.quantile(output_reservoir.samples, dim=0, q=self.quantile)
+        return (output_quantile - target_quantile).mean(dim=tuple(range(1, output_quantile.ndim)))
+
+
+class SampleReservoirDistributionReducer(SampleReservoirReducer):
+    """Sample reservoir reducer for target and output distributions."""
+
+    def finalize(self, state: ReducerState) -> torch.Tensor:
+        """
+        Finalize the sample reservoir and compute the target and output distributions.
+
+        Parameters
+        ----------
+        state : ReducerState
+            Current reservoirs and placeholder weight.
+
+        Returns
+        -------
+        torch.Tensor
+            Stacked target and output distributions.
+        """
+        target_reservoir, output_reservoir = state[0]
+        target_distribution = target_reservoir.samples.movedim(1, 0).flatten(1)
+        output_distribution = output_reservoir.samples.movedim(1, 0).flatten(1)
+        return torch.stack([target_distribution, output_distribution], dim=1)
 
 
 def mean_power_spectrum(series: torch.Tensor) -> torch.Tensor:
@@ -661,6 +806,8 @@ class Metric(ABC):
         Name under which the metric is reported.
     allow_per_batch_evaluation : bool
         Whether the metric returns a per-batch Tensor with independent variables as first dimension.
+    shared_running_state_name : str, optional
+        Name of the shared running state, if applicable; otherwise None.
     reducer : MetricReducer
         Strategy used to aggregate batch values and finalize the metric.
 
@@ -674,7 +821,12 @@ class Metric(ABC):
 
     name: str
     allow_per_batch_evaluation: bool = True
+    shared_running_state_name: str | None = None
     reducer: MetricReducer = SAMPLE_MEAN_REDUCER
+
+    def __init__(self) -> None:
+        if self.allow_per_batch_evaluation and self.shared_running_state_name is not None:
+            raise NotImplementedError("Metrics with per-batch evaluation cannot have a shared running state.")
 
     @abstractmethod
     def __call__(self, target_data: torch.Tensor, output: torch.Tensor) -> Any:
@@ -878,6 +1030,9 @@ class RMSE(Metric):
 
     name = "rmse"
 
+    def __init__(self) -> None:
+        Metric.__init__(self)
+
     def __call__(self, target_data: torch.Tensor, output: torch.Tensor) -> torch.Tensor:
         """
         Compute the metric.
@@ -909,6 +1064,9 @@ class BiasMap(Metric):
 
     name = "bias_map"
 
+    def __init__(self) -> None:
+        Metric.__init__(self)
+
     def __call__(self, target_data: torch.Tensor, output: torch.Tensor) -> torch.Tensor:
         """
         Compute the metric.
@@ -939,6 +1097,9 @@ class MeanBias(Metric):
 
     name = "mean_bias"
 
+    def __init__(self) -> None:
+        Metric.__init__(self)
+
     def __call__(self, target_data: torch.Tensor, output: torch.Tensor) -> torch.Tensor:
         """
         Compute the metric.
@@ -958,28 +1119,30 @@ class MeanBias(Metric):
         return (per_image_and_variable(output) - per_image_and_variable(target_data)).mean(dim=-1).mean(dim=0)
 
 
-class TemporalQuantileBiasMap(Metric):
+class SampleReservoirMetric(Metric):
     """
-    Temporal quantile bias map between the target and the output.
+    Sample reservoir metric.
 
     Parameters
     ----------
-    quantile : float
-        Quantile to compute the temporal bias for.
+    reservoir_size : int
+        The size of the sample reservoir.
 
     Notes
     -----
-    Tracks TDigest objects to allow computation of temporal quantiles on the consolidated data.
+    Tracks a sample reservoir to allow computation of statistics on a fixed-size sample of the data.
     """
 
-    name = "temporal_quantile_bias_map"
+    name = "sample_reservoir"
     allow_per_batch_evaluation = False
 
-    def __init__(self, quantile: float):
-        self.quantile = quantile
-        self.reducer = TDigestMapReducer(quantile=quantile)
+    def __init__(self, reservoir_size: int) -> None:
+        self.reservoir_size = reservoir_size
+        self.shared_running_state_name = f"_reservoir_{reservoir_size}"
+        self.reducer = SampleReservoirReducer(reservoir_size=reservoir_size)
+        Metric.__init__(self)
 
-    def __call__(self, target_data: torch.Tensor, output: torch.Tensor) -> tuple[np.ndarray, np.ndarray]:
+    def __call__(self, target_data: torch.Tensor, output: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """
         Compute the metric.
 
@@ -992,41 +1155,70 @@ class TemporalQuantileBiasMap(Metric):
 
         Returns
         -------
-        tuple[np.ndarray, np.ndarray]
-            First element: TDigest of target data.
-            Second element: TDigest of output data.
+        tuple[torch.Tensor, torch.Tensor]
+            The target and output data, unchanged.
         """
-        target_tdigest_array = np.empty(output.shape[1:], dtype=object)
-        output_tdigest_array = np.empty(output.shape[1:], dtype=object)
-        for index, _ in np.ndenumerate(target_tdigest_array):
-            target_tdigest_array[index] = TDigest(max_centroids=1000)
-            target_tdigest_array[index].batch_update(target_data[:, index[0], index[1], index[2]].cpu().numpy())
-        for index, _ in np.ndenumerate(output_tdigest_array):
-            output_tdigest_array[index] = TDigest(max_centroids=1000)
-            output_tdigest_array[index].batch_update(output[:, index[0], index[1], index[2]].cpu().numpy())
-        return target_tdigest_array, output_tdigest_array
+        return target_data, output
 
 
-class TemporalQuantileBias(TemporalQuantileBiasMap):
+class TemporalQuantileBiasMap(SampleReservoirMetric):
     """
-    Temporal quantile bias between the target and the output.
+    Temporal quantile bias map between the output and the target.
 
     Parameters
     ----------
+    reservoir_size : int
+        The size of the sample reservoir.
     quantile : float
         Quantile to compute the temporal bias for.
+    """
 
-    Notes
-    -----
-    Tracks TDigest objects to allow computation of temporal quantiles on the consolidated data.
+    name = "temporal_quantile_bias_map"
+    allow_per_batch_evaluation = False
+
+    def __init__(self, reservoir_size: int, quantile: float) -> None:
+        SampleReservoirMetric.__init__(self, reservoir_size=reservoir_size)
+        self.quantile = quantile
+        self.reducer = SampleReservoirQuantileBiasMapReducer(reservoir_size=reservoir_size, quantile=quantile)
+
+
+class TemporalQuantileBias(SampleReservoirMetric):
+    """
+    Temporal quantile bias between the output and the target.
+
+    Parameters
+    ----------
+    reservoir_size : int
+        The size of the sample reservoir.
+    quantile : float
+        Quantile to compute the temporal bias for.
     """
 
     name = "temporal_quantile_bias"
     allow_per_batch_evaluation = False
 
-    def __init__(self, quantile: float):
+    def __init__(self, reservoir_size: int, quantile: float) -> None:
+        SampleReservoirMetric.__init__(self, reservoir_size=reservoir_size)
         self.quantile = quantile
-        self.reducer = TDigestReducer(quantile=quantile)
+        self.reducer = SampleReservoirQuantileBiasReducer(reservoir_size=reservoir_size, quantile=quantile)
+
+
+class SpatioTemporalDistribution(SampleReservoirMetric):
+    """
+    Spatio-temporal distribution between the output and the target.
+
+    Parameters
+    ----------
+    reservoir_size : int
+        The size of the sample reservoir.
+    """
+
+    name = "spatio_temporal_distribution"
+    allow_per_batch_evaluation = False
+
+    def __init__(self, reservoir_size: int) -> None:
+        SampleReservoirMetric.__init__(self, reservoir_size=reservoir_size)
+        self.reducer = SampleReservoirDistributionReducer(reservoir_size=reservoir_size)
 
 
 class CCC(Metric):
@@ -1090,6 +1282,9 @@ class WassersteinDistance(Metric):
     """
 
     name = "wasserstein_distance"
+
+    def __init__(self) -> None:
+        Metric.__init__(self)
 
     def __call__(self, target_data: torch.Tensor, output: torch.Tensor) -> torch.Tensor:
         """
@@ -1178,8 +1373,9 @@ AVAILABLE_METRICS: dict[str, type[Metric]] = {
     MeanBias.name: MeanBias,
     DaysAboveThreshold.name: DaysAboveThreshold,
     DaysAboveThresholdMap.name: DaysAboveThresholdMap,
-    TemporalQuantileBias.name: TemporalQuantileBias,
+    SpatioTemporalDistribution.name: SpatioTemporalDistribution,
     TemporalQuantileBiasMap.name: TemporalQuantileBiasMap,
+    TemporalQuantileBias.name: TemporalQuantileBias,
     TemporalPowerSpectrum.name: TemporalPowerSpectrum,
 }
 
@@ -1272,7 +1468,7 @@ def reducer_for_key(key: str, configs: Mapping[str, BaseMetricConfig]) -> Metric
 
 
 def running_consolidation(
-    running_metrics: dict[str, ReducerState],
+    running_metrics: RunningMetrics,
     metrics: dict[str, Any],
     configs: dict[str, BaseMetricConfig],
     batch_size: int,
@@ -1282,8 +1478,8 @@ def running_consolidation(
 
     Parameters
     ----------
-    running_metrics : dict[str, ReducerState]
-        Running statistics keyed by metric as ReducerState (running value, total weight). Updated in place.
+    running_metrics : RunningMetrics
+        Object managing the running metrics. Updated in place.
     metrics : dict[str, Any]
         Batch metric tensors, possibly on the GPU if they are torch tensors.
     configs : dict[str, BaseMetricConfig]
@@ -1301,12 +1497,18 @@ def running_consolidation(
     The statistics stay on the device, so there is no GPU synchronization until ``consolidation``.
     """
     for key, batch_metric_object in metrics.items():
+        if isinstance(batch_metric_object, str):
+            # This key refers to a shared running state, this shared state will be updated by its key
+            running_metrics.shared_states[key] = batch_metric_object
+            continue
         reducer = reducer_for_key(key, configs)
-        running_metrics[key] = reducer.accumulate(running_metrics.get(key, None), batch_metric_object, batch_size)
+        running_metrics.running_metrics[key] = reducer.accumulate(
+            running_metrics.running_metrics.get(key, None), batch_metric_object, batch_size
+        )
 
 
 def consolidation(
-    running_metrics: dict[str, ReducerState],
+    running_metrics: RunningMetrics,
     configs: dict[str, BaseMetricConfig],
     list_of_variables: list[str] | None = None,
 ) -> dict[str, float | torch.Tensor | np.ndarray]:
@@ -1315,8 +1517,8 @@ def consolidation(
 
     Parameters
     ----------
-    running_metrics : dict[str, ReducerState]
-        Running statistics keyed by metric as string, with values (running value, total weight).
+    running_metrics : RunningMetrics
+        Object managing the running metrics. Contains both running metrics and shared states.
     configs : dict[str, BaseMetricConfig]
         Metric configuration objects keyed by metric as string.
     list_of_variables : list[str], optional
@@ -1328,13 +1530,18 @@ def consolidation(
         Final value for each metric. Non-scalar tensors (maps) remain tensors.
     """
     results: dict[str, float | torch.Tensor | np.ndarray] = {}
-    for key, state in running_metrics.items():
+    storage_keys = set(running_metrics.shared_states.values())
+    for key, state in chain(running_metrics.running_metrics.items(), running_metrics.shared_states.items()):
+        if key in storage_keys:
+            continue
         reducer = reducer_for_key(key, configs)
+        if key in running_metrics.shared_states:
+            state = running_metrics.running_metrics[state]
         value = reducer.finalize(state)
         if isinstance(value, torch.Tensor):
             value = value.cpu()
         # Convert the value to a Python scalar if it is a single-element.
-        results[key] = value.item() if math.prod(value.shape) == 1 else value
+        results[key] = value.item() if (hasattr(value, "shape") and math.prod(value.shape) == 1) else value
 
     # Update keys that are not yet per variable
     if list_of_variables is None:

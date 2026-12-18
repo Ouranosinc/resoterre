@@ -25,7 +25,10 @@ from resoterre.config.metrics import (
     CCCConfig,
     MeanBiasConfig,
     RMSEConfig,
+    SpatioTemporalDistributionConfig,
     TemporalPowerSpectrumConfig,
+    TemporalQuantileBiasConfig,
+    TemporalQuantileBiasMapConfig,
     WassersteinDistanceConfig,
 )
 from resoterre.config.metrics_climate import DaysAboveThresholdConfig, DaysAboveThresholdMapConfig
@@ -162,6 +165,25 @@ def test_crcm_emulator_nested_config_from_yaml():
             )
         ),
         MeanBiasConfig(),
+        TemporalQuantileBiasConfig(
+            reservoir_size=1000,
+            quantile=0.95,
+        ),
+        TemporalQuantileBiasMapConfig(
+            reservoir_size=1000,
+            quantile=0.95,
+            plot=BasePlotConfig(
+                figure_type="nd_plot",
+                figure_kwargs={"reverse_i": True, "cmap": "coolwarm", "symmetric": True, "show_range": True},
+            ),
+        ),
+        SpatioTemporalDistributionConfig(
+            reservoir_size=1000,
+            plot=BasePlotConfig(
+                figure_type="violin_plot",
+                figure_kwargs={"sampling_threshold": 5000},
+            ),
+        ),
         TemporalPowerSpectrumConfig(
             box_start=(250, 250),
             box_end=(329, 329),
@@ -189,6 +211,25 @@ def test_crcm_emulator_nested_config_from_yaml():
             )
         ),
         MeanBiasConfig(),
+        TemporalQuantileBiasConfig(
+            reservoir_size=1000,
+            quantile=0.95,
+        ),
+        TemporalQuantileBiasMapConfig(
+            reservoir_size=1000,
+            quantile=0.95,
+            plot=BasePlotConfig(
+                figure_type="nd_plot",
+                figure_kwargs={"reverse_i": True, "cmap": "coolwarm", "symmetric": True, "show_range": True},
+            ),
+        ),
+        SpatioTemporalDistributionConfig(
+            reservoir_size=1000,
+            plot=BasePlotConfig(
+                figure_type="violin_plot",
+                figure_kwargs={"sampling_threshold": 5000},
+            ),
+        ),
         TemporalPowerSpectrumConfig(
             box_start=(250, 250),
             box_end=(329, 329),
@@ -362,7 +403,7 @@ def test_crcm_emulator_config_round_trips_through_model_dump():
 
 
 # Values for the fields a metric config requires, so every registered metric can be built with defaults otherwise.
-METRIC_REQUIRED_ARGS = {"quantile": 0.9, "threshold": 303.15}
+METRIC_REQUIRED_ARGS = {"quantile": 0.9, "reservoir_size": 100, "threshold": 303.15}
 
 
 @pytest.mark.parametrize("metric_name", sorted(BaseMetricConfig._registry))

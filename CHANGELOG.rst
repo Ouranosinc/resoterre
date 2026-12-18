@@ -10,6 +10,8 @@ Contributors: Francis Charette-Migneault (:user:`fmigneault`), Blaise Gauvin St-
 
 Changes
 ^^^^^^^
+* Add spatio-temporal distribution metric (:issue:`197`, :pull:`238`)
+* Add support for shared running validation state across metrics (:pull:`238`)
 * Add a ``temporal_power_spectrum`` metric comparing target, prediction and GCM power over a box of pixels, plotted on log-log axes (:issue:`196`, :pull:`253`).
 * Keep logging to the same Comet ML experiment when CRCM emulator training is resumed. (:pull:`253`)
 * Fix ``model_dump()`` dropping metric subclass fields (e.g. ``threshold``) from ``validation_metrics`` and ``evaluation_metrics`` (:pull:`253`).

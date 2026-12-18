@@ -1,10 +1,10 @@
-from typing import Literal
+from typing import Any, Literal
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 import torch
-from fastdigest import TDigest
+from pydantic import create_model
 from scipy.stats import wasserstein_distance
 
 from resoterre.config import BasePlotConfig
@@ -14,10 +14,13 @@ from resoterre.config.metrics import (
     CCCConfig,
     MeanBiasConfig,
     RMSEConfig,
+    SpatioTemporalDistributionConfig,
     TemporalPowerSpectrumConfig,
     TemporalQuantileBiasConfig,
+    TemporalQuantileBiasMapConfig,
 )
 from resoterre.config.metrics_climate import DaysAboveThresholdConfig, DaysAboveThresholdMapConfig
+from resoterre.data_management.data_io import SampleReservoir
 from resoterre.datasets.crcm.crcm_variables import (
     check_target_normalization,
     crcm_variables,
@@ -120,7 +123,7 @@ def test_yearly_days_above_threshold_map_consolidation() -> None:
     key = config.unique_string("tas")
     assert key == "tas/days_above_threshold_map_threshold_303p15_days_per_year_4"
     metric = metrics._build_metric(config)
-    running_map: dict[str, metrics.ReducerState] = {}
+    running_map: metrics.RunningMetrics = metrics.RunningMetrics()
 
     first_target = torch.zeros(2, 1, 1, 2)
     first_output = torch.zeros_like(first_target)
@@ -146,7 +149,7 @@ def test_yearly_days_above_threshold_rmse_consolidation() -> None:
     assert key == "tas/days_above_threshold_threshold_303p15_days_per_year_4"
     metric_functions = metrics.build_metrics([config])
     rmse_metric = metric_functions[config]
-    running_rmse: dict[str, metrics.ReducerState] = {}
+    running_rmse: metrics.RunningMetrics = metrics.RunningMetrics()
 
     first_target = torch.zeros(2, 1, 1, 2)
     first_output = torch.zeros_like(first_target)
@@ -244,7 +247,7 @@ def test_consolidation_supports_all_reductions() -> None:
         name: Literal["sum"] = "sum"
 
     configs = {"test_max": MaxMetricConfig(), "test_min": MinMetricConfig(), "test_sum": SumMetricConfig()}
-    running: dict[str, tuple[torch.Tensor, float]] = {}
+    running: metrics.RunningMetrics = metrics.RunningMetrics()
     for batch_size, value in ((4, 3.0), (4, 7.0), (1, 2.0)):
         batch = {f"test_{r}": torch.tensor(value) for r in ("max", "min", "sum")}
         metrics.running_consolidation(running, batch, configs, batch_size)
@@ -260,7 +263,7 @@ def test_consolidation_weights_losses_by_batch_size():
         name: Literal["unknown_metric"] = "unknown_metric"
 
     configs = {"mse_loss": RMSEConfig(), "some_other_metric": UnknownMetricConfig()}
-    running: dict[str, tuple[torch.Tensor, float]] = {}
+    running: metrics.RunningMetrics = metrics.RunningMetrics()
     # 128 samples with zero error, then a partial batch of 1 sample with a squared error of 100
     for batch_size, value in ((128, 0.0), (1, 100.0)):
         metrics.running_consolidation(
@@ -275,7 +278,7 @@ def test_consolidation_weights_losses_by_batch_size():
 
 
 def test_consolidation_empty():
-    assert metrics.consolidation({}, configs={}) == {}
+    assert metrics.consolidation(metrics.RunningMetrics(), configs={}) == {}
 
 
 def test_rmse():
@@ -362,62 +365,143 @@ def test_mean_bias_consolidate():
     assert config.unique_string() == "mean_bias"
     key = config.unique_string("tas")
     assert key == "tas/mean_bias"
-    running_metrics: dict[str, tuple[torch.Tensor, float]] = {}
+    running_metrics: metrics.RunningMetrics = metrics.RunningMetrics()
     metrics.running_consolidation(running_metrics, {key: metric_result}, {key: config}, batch_size=2)
-    assert running_metrics[key][0].item() == pytest.approx(5.0, rel=1e-5)
-    assert running_metrics[key][1] == 2
+    assert running_metrics.running_metrics[key][0].item() == pytest.approx(5.0, rel=1e-5)
+    assert running_metrics.running_metrics[key][1] == 2
     output = target + 7.5  # next batch has bias of 7.5, mean bias is now 5.0
     metric_result = metric(target, output)
     metrics.running_consolidation(running_metrics, {key: metric_result}, {key: config}, batch_size=2)
-    assert running_metrics[key][0].item() == pytest.approx(20.0, rel=1e-5)
-    assert running_metrics[key][1] == 4
+    assert running_metrics.running_metrics[key][0].item() == pytest.approx(20.0, rel=1e-5)
+    assert running_metrics.running_metrics[key][1] == 4
     consolidate_result = metrics.consolidation(running_metrics, {key: config})
     assert consolidate_result[key] == pytest.approx(5.0, rel=1e-5)
 
 
 def test_temporal_quantile_bias():
-    metric = metrics.TemporalQuantileBias(quantile=0.95)
+    metric = metrics.TemporalQuantileBias(reservoir_size=100, quantile=0.95)
     assert metric.name == "temporal_quantile_bias"
     target = torch.tensor(np.arange(128 * 3 * 2 * 2).reshape(128, 3, 2, 2), dtype=torch.float32)
     output = target + 10.0  # output bias of 10.0 everywhere
-    target_metric_result, output_metric_result = metric(target, output)
-    assert target_metric_result.shape == (3, 2, 2)
-    assert isinstance(target_metric_result, np.ndarray)
-    assert isinstance(target_metric_result[0, 0, 0], TDigest)
-    assert target_metric_result[0, 0, 0].quantile(0.5) == pytest.approx(762.0, rel=1e-5)
-    assert target_metric_result[0, 0, 0].quantile(0.95) == pytest.approx(1447.8, rel=1e-5)
-    assert output_metric_result.shape == (3, 2, 2)
-    assert isinstance(output_metric_result, np.ndarray)
-    assert isinstance(output_metric_result[0, 0, 0], TDigest)
-    assert output_metric_result[0, 0, 0].quantile(0.5) == pytest.approx(772.0, rel=1e-5)
-    assert output_metric_result[0, 0, 0].quantile(0.95) == pytest.approx(1457.8, rel=1e-5)
+    target_batch, output_batch = metric(target, output)
+    torch.testing.assert_close(target_batch, target)
+    torch.testing.assert_close(output_batch, output)
 
 
 def test_temporal_quantile_bias_consolidate():
-    metric = metrics.TemporalQuantileBias(quantile=0.95)
+    metric = metrics.TemporalQuantileBias(reservoir_size=100, quantile=0.95)
     target = torch.tensor(np.arange(128 * 3 * 2 * 2).reshape(128, 3, 2, 2), dtype=torch.float32)
     output = target + 10.0  # output bias of 10.0 everywhere
     metric_results = metric(target, output)
-    config = TemporalQuantileBiasConfig(quantile=0.95)
-    assert config.unique_string() == "temporal_quantile_bias_quantile_0p95"
+    config = TemporalQuantileBiasConfig(reservoir_size=100, quantile=0.95)
+    assert config.unique_string() == "temporal_quantile_bias_reservoir_size_100_quantile_0p95"
     key = config.unique_string("pr")
-    assert key == "pr/temporal_quantile_bias_quantile_0p95"
-    running_metrics: dict[str, tuple[torch.Tensor, float]] = {}
+    assert key == "pr/temporal_quantile_bias_reservoir_size_100_quantile_0p95"
+    running_metrics: metrics.RunningMetrics = metrics.RunningMetrics()
     metrics.running_consolidation(running_metrics, {key: metric_results}, {key: config}, batch_size=target.shape[0])
-    assert len(running_metrics[key]) == 2  # (value, weight)
-    assert len(running_metrics[key][0]) == 2  # (np.ndarray[TDigest], np.ndarray[TDigest])
-    assert running_metrics[key][0][0][0, 0, 0].quantile(0.5) == pytest.approx(762.0, rel=1e-5)
-    assert running_metrics[key][0][0][0, 0, 0].quantile(0.95) == pytest.approx(1447.8, rel=1e-5)
-    assert running_metrics[key][1] == 1.0  # weight remains 1.0 for tdigest_quantile
+    assert len(running_metrics.running_metrics[key]) == 2  # (value, weight)
+    assert len(running_metrics.running_metrics[key][0]) == 2  # (SampleReservoir, SampleReservoir)
+    assert isinstance(running_metrics.running_metrics[key][0][0], SampleReservoir)
+    assert isinstance(running_metrics.running_metrics[key][0][1], SampleReservoir)
+    assert isinstance(running_metrics.running_metrics[key][0][0].reservoir, torch.Tensor)
+    assert running_metrics.running_metrics[key][0][0].n_seen == 128
+    torch.testing.assert_close(
+        torch.quantile(running_metrics.running_metrics[key][0][0].samples, dim=0, q=0.5)[0, 0, 0],
+        torch.tensor(750.0),
+        rtol=1e-2,
+        atol=1.0,
+    )
+    torch.testing.assert_close(
+        torch.quantile(running_metrics.running_metrics[key][0][0].samples, dim=0, q=0.95)[0, 0, 0],
+        torch.tensor(1428.0),
+        rtol=1e-2,
+        atol=1.0,
+    )
     target = target + 100.0
     output = target + 10.0
     metric_results = metric(target, output)
     metrics.running_consolidation(running_metrics, {key: metric_results}, {key: config}, batch_size=target.shape[0])
-    assert running_metrics[key][0][0][0, 0, 0].quantile(0.5) == pytest.approx(812.0, rel=1e-5)
-    assert running_metrics[key][0][0][0, 0, 0].quantile(0.95) == pytest.approx(1501.0, rel=1e-5)
-    assert running_metrics[key][1] == 1.0
+    torch.testing.assert_close(
+        torch.quantile(running_metrics.running_metrics[key][0][0].samples, dim=0, q=0.5)[0, 0, 0],
+        torch.tensor(762.0),
+        rtol=1e-2,
+        atol=1.0,
+    )
+    torch.testing.assert_close(
+        torch.quantile(running_metrics.running_metrics[key][0][0].samples, dim=0, q=0.95)[0, 0, 0],
+        torch.tensor(1457.7999),
+        rtol=1e-2,
+        atol=1.0,
+    )
+    assert running_metrics.running_metrics[key][1] == 1.0
     consolidate_result = metrics.consolidation(running_metrics, {key: config})
-    assert consolidate_result[key] == pytest.approx(10.0, rel=1e-5)
+    result = consolidate_result[key]
+    assert isinstance(result, torch.Tensor)
+    torch.testing.assert_close(result[0], torch.tensor(10.0), rtol=1e-2, atol=1e-1)
+
+
+def test_temporal_quantile_estimate_bias_map():
+    metric = metrics.TemporalQuantileBiasMap(reservoir_size=100, quantile=0.95)
+    assert metric.name == "temporal_quantile_bias_map"
+    target = torch.tensor(np.arange(128 * 3 * 2 * 2).reshape(128, 3, 2, 2), dtype=torch.float32)
+    output = target + 10.0  # output bias of 10.0 everywhere
+    target_batch, output_batch = metric(target, output)
+    torch.testing.assert_close(target_batch, target)
+    torch.testing.assert_close(output_batch, output)
+
+
+def test_temporal_quantile_estimate_bias_map_consolidate():
+    metric = metrics.TemporalQuantileBiasMap(reservoir_size=100, quantile=0.95)
+    assert metric.name == "temporal_quantile_bias_map"
+    target = torch.tensor(np.arange(128 * 3 * 2 * 2).reshape(128, 3, 2, 2), dtype=torch.float32)
+    output = target + 10.0  # output bias of 10.0 everywhere
+    metric_results = metric(target, output)
+    config = TemporalQuantileBiasMapConfig(reservoir_size=100, quantile=0.95)
+    assert config.unique_string() == "temporal_quantile_bias_map_reservoir_size_100_quantile_0p95"
+    key = config.unique_string("pr")
+    assert key == "pr/temporal_quantile_bias_map_reservoir_size_100_quantile_0p95"
+    running_metrics: metrics.RunningMetrics = metrics.RunningMetrics()
+    metrics.running_consolidation(running_metrics, {key: metric_results}, {key: config}, batch_size=target.shape[0])
+    assert len(running_metrics.running_metrics[key]) == 2  # (value, weight)
+    assert len(running_metrics.running_metrics[key][0]) == 2  # (SampleReservoir, SampleReservoir)
+    assert isinstance(running_metrics.running_metrics[key][0][0], SampleReservoir)
+    assert isinstance(running_metrics.running_metrics[key][0][1], SampleReservoir)
+    assert isinstance(running_metrics.running_metrics[key][0][0].reservoir, torch.Tensor)
+    assert running_metrics.running_metrics[key][0][0].n_seen == 128
+    torch.testing.assert_close(
+        torch.quantile(running_metrics.running_metrics[key][0][0].samples, dim=0, q=0.5)[0, 0, 0],
+        torch.tensor(750.0),
+        rtol=1e-2,
+        atol=1.0,
+    )
+    torch.testing.assert_close(
+        torch.quantile(running_metrics.running_metrics[key][0][0].samples, dim=0, q=0.95)[0, 0, 0],
+        torch.tensor(1428.0),
+        rtol=1e-2,
+        atol=1.0,
+    )
+    assert running_metrics.running_metrics[key][1] == 1.0  # weight remains 1.0 for tdigest_quantile
+    target = target + 100.0
+    output = target + 10.0
+    metric_results = metric(target, output)
+    metrics.running_consolidation(running_metrics, {key: metric_results}, {key: config}, batch_size=target.shape[0])
+    torch.testing.assert_close(
+        torch.quantile(running_metrics.running_metrics[key][0][0].samples, dim=0, q=0.5)[0, 0, 0],
+        torch.tensor(762.0),
+        rtol=1e-2,
+        atol=1.0,
+    )
+    torch.testing.assert_close(
+        torch.quantile(running_metrics.running_metrics[key][0][0].samples, dim=0, q=0.95)[0, 0, 0],
+        torch.tensor(1457.7999),
+        rtol=1e-2,
+        atol=1.0,
+    )
+    assert running_metrics.running_metrics[key][1] == 1.0
+    consolidate_result = metrics.consolidation(running_metrics, {key: config})
+    result = consolidate_result[key]
+    assert isinstance(result, torch.Tensor)
+    torch.testing.assert_close(result[0, 0, 0], torch.tensor(10.0), rtol=1e-2, atol=1e-1)
 
 
 def test_build_metrics_cache():
@@ -522,6 +606,89 @@ def test_check_target_normalization_validates_variable_and_units():
         check_target_normalization({"tas": "bad"})
 
 
+class TestSampleReservoirReducer:
+    def test_accumulate_none(self):
+        reducer = metrics.SampleReservoirReducer(reservoir_size=100)
+        target = torch.ones((128, 3, 2, 2), dtype=torch.float32)
+        output = torch.ones((128, 3, 2, 2), dtype=torch.float32)
+        result, weight = reducer.accumulate(
+            None, batch_value=(target, output), batch_size=-1
+        )  # batch size is ignored here
+        assert len(result) == 2
+        assert isinstance(result[0], SampleReservoir)
+        assert isinstance(result[1], SampleReservoir)
+        assert result[0].reservoir.shape == (100, 3, 2, 2)
+        assert weight == 1.0
+
+    def test_accumulate_2nd(self):
+        reducer = metrics.SampleReservoirReducer(reservoir_size=100)
+        target = torch.ones((128, 3, 2, 2), dtype=torch.float32)
+        output = torch.ones((128, 3, 2, 2), dtype=torch.float32)
+        reducer_state = reducer.accumulate(
+            None, batch_value=(target, output), batch_size=-1
+        )  # batch size is ignored here
+        target = torch.ones((128, 3, 2, 2), dtype=torch.float32) * 2.0
+        output = torch.ones((128, 3, 2, 2), dtype=torch.float32) * 2.0
+        result, weight = reducer.accumulate(
+            reducer_state, batch_value=(target, output), batch_size=-1
+        )  # batch size is ignored here
+        assert len(result) == 2
+        assert isinstance(result[0], SampleReservoir)
+        assert isinstance(result[1], SampleReservoir)
+        assert result[0].n_seen == 256
+        torch.testing.assert_close(result[0].samples.mean(), torch.tensor(1.5), rtol=1e-2, atol=1e-2)
+        assert weight == 1.0
+
+    def test_finalize(self):
+        reducer = metrics.SampleReservoirReducer(reservoir_size=100)
+        target = torch.ones((128, 3, 2, 2), dtype=torch.float32)
+        output = torch.ones((128, 3, 2, 2), dtype=torch.float32)
+        reducer_state = reducer.accumulate(
+            None, batch_value=(target, output), batch_size=-1
+        )  # batch size is ignored here
+        result = reducer.finalize(reducer_state)
+        assert isinstance(result[0], SampleReservoir)
+        assert isinstance(result[1], SampleReservoir)
+
+
+def test_sample_reservoire_quantile_bias_map_reducer():
+    reducer = metrics.SampleReservoirQuantileBiasMapReducer(reservoir_size=100, quantile=0.95)
+    target = torch.arange(128).view(128, 1, 1, 1).expand(128, 3, 2, 2)
+    target = target.to(dtype=torch.float32)
+    output = torch.arange(128).view(128, 1, 1, 1).expand(128, 3, 2, 2) + 10
+    output = output.to(dtype=torch.float32)
+    reducer_state = reducer.accumulate(None, batch_value=(target, output), batch_size=-1)  # batch size is ignored here
+    result = reducer.finalize(reducer_state)
+    assert isinstance(result, torch.Tensor)
+    assert result.shape == (3, 2, 2)
+    torch.testing.assert_close(result, torch.ones((3, 2, 2), dtype=torch.float32) * 10, rtol=1e-2, atol=1e-2)
+
+
+def test_sample_reservoire_quantile_bias_reducer():
+    reducer = metrics.SampleReservoirQuantileBiasReducer(reservoir_size=100, quantile=0.95)
+    target = torch.arange(128).view(128, 1, 1, 1).expand(128, 3, 2, 2)
+    target = target.to(dtype=torch.float32)
+    output = torch.arange(128).view(128, 1, 1, 1).expand(128, 3, 2, 2) + 10
+    output = output.to(dtype=torch.float32)
+    reducer_state = reducer.accumulate(None, batch_value=(target, output), batch_size=-1)  # batch size is ignored here
+    result = reducer.finalize(reducer_state)
+    assert isinstance(result, torch.Tensor)
+    assert result.shape == (3,)
+    torch.testing.assert_close(result, torch.ones((3,), dtype=torch.float32) * 10, rtol=1e-2, atol=1e-2)
+
+
+def test_sample_reservoir_distribution_reducer():
+    reducer = metrics.SampleReservoirDistributionReducer(reservoir_size=100)
+    target = torch.arange(128).view(128, 1, 1, 1).expand(128, 3, 2, 2)
+    target = target.to(dtype=torch.float32)
+    output = torch.arange(128).view(128, 1, 1, 1).expand(128, 3, 2, 2) + 10
+    output = output.to(dtype=torch.float32)
+    reducer_state = reducer.accumulate(None, batch_value=(target, output), batch_size=-1)  # batch size is ignored here
+    result = reducer.finalize(reducer_state)
+    assert isinstance(result, torch.Tensor)
+    assert result.shape == (3, 2, 400)
+
+
 def test_temporal_power_spectrum_end_to_end():
     nb_of_days = 60
     days = torch.arange(nb_of_days, dtype=torch.float32)
@@ -534,7 +701,7 @@ def test_temporal_power_spectrum_end_to_end():
     key = config.unique_string("tas")
     metric = metrics.build_metrics([config])[config.to_key()]
     configs = {key: config}
-    running: dict[str, metrics.ReducerState] = {}
+    running = metrics.RunningMetrics()
     start = 0
     for batch_size in (25, 25, 10):
         stop = start + batch_size
@@ -619,3 +786,92 @@ def test_power_spectrum_reducer_uneven_batches_match_one_batch() -> None:
     torch.testing.assert_close(spectrum, metrics.mean_power_spectrum(series=series))
     assert spectrum.shape == (18, 3)
     torch.testing.assert_close(spectrum[:, 0], torch.arange(1, 19, dtype=torch.float32) / 37)
+
+
+class TestProcessBatchMetric:
+    def test_process_batch_metric(self):
+        local_metrics: dict[str, Any] = {}
+        _ = metrics.process_batch_metric(
+            local_metrics,
+            MeanBiasConfig(),
+            metrics.MeanBias(),
+            metric_kwargs={
+                "target_data": torch.full((4, 2, 8, 8), fill_value=2.0, dtype=torch.float32),
+                "output": torch.full((4, 2, 8, 8), fill_value=1.0, dtype=torch.float32),
+            },
+            variable_names=["tas", "pr"],
+        )
+        assert "tas/mean_bias" in local_metrics
+        assert "pr/mean_bias" in local_metrics
+        assert local_metrics["tas/mean_bias"] == -1.0
+        assert local_metrics["pr/mean_bias"] == -1.0
+
+    def test_process_batch_metric_shared_name(self):
+        local_metrics: dict[str, Any] = {}
+        metric_config_mapping: dict[str, BaseMetricConfig] = {}
+        _ = metrics.process_batch_metric(
+            local_metrics,
+            SpatioTemporalDistributionConfig(reservoir_size=1000),
+            metrics.SpatioTemporalDistribution(reservoir_size=1000),
+            metric_kwargs={
+                "target_data": torch.full((4, 2, 8, 8), fill_value=2.0, dtype=torch.float32),
+                "output": torch.full((4, 2, 8, 8), fill_value=1.0, dtype=torch.float32),
+            },
+            variable_names=["tas", "pr"],
+            metric_config_mapping=metric_config_mapping,
+        )
+        assert local_metrics["_reservoir_1000"][0].shape == (4, 2, 8, 8)
+        assert local_metrics["_reservoir_1000"][1].shape == (4, 2, 8, 8)
+        assert isinstance(metric_config_mapping["_reservoir_1000"], SpatioTemporalDistributionConfig)
+
+    def test_process_batch_metric_skip_shared_name(self):
+        local_metrics: dict[str, Any] = {}
+        _ = metrics.process_batch_metric(
+            local_metrics,
+            SpatioTemporalDistributionConfig(reservoir_size=1000),
+            metrics.SpatioTemporalDistribution(reservoir_size=1000),
+            metric_kwargs={
+                "target_data": torch.full((4, 2, 8, 8), fill_value=2.0, dtype=torch.float32),
+                "output": torch.full((4, 2, 8, 8), fill_value=1.0, dtype=torch.float32),
+            },
+            variable_names=["tas", "pr"],
+        )
+        result = metrics.process_batch_metric(
+            local_metrics,
+            TemporalQuantileBiasConfig(reservoir_size=1000, quantile=0.75),
+            metrics.TemporalQuantileBias(reservoir_size=1000, quantile=0.75),
+            metric_kwargs={
+                "target_data": torch.full((4, 2, 8, 8), fill_value=2.0, dtype=torch.float32),
+                "output": torch.full((4, 2, 8, 8), fill_value=1.0, dtype=torch.float32),
+            },
+            variable_names=["tas", "pr"],
+        )
+        assert result is False
+
+    def test_process_batch_metric_individual_unallowed_per_batch_evaluation(self):
+        # Creating an hypothetical case for now
+        DummyConfig = create_model(  # noqa: N806
+            "DummyConfig",
+            __base__=BaseMetricConfig,
+            name=(Literal["dummy"], "dummy"),
+        )
+
+        class DummyMetric(metrics.Metric):
+            name = "dummy"
+            allow_per_batch_evaluation = False
+
+            def __call__(self, target_data, output):
+                pass
+
+        local_metrics: dict[str, Any] = {}
+        _ = metrics.process_batch_metric(
+            local_metrics,
+            DummyConfig(),
+            DummyMetric(),
+            metric_kwargs={
+                "target_data": torch.full((4, 2, 8, 8), fill_value=2.0, dtype=torch.float32),
+                "output": torch.full((4, 2, 8, 8), fill_value=1.0, dtype=torch.float32),
+            },
+            variable_names=["tas", "pr"],
+        )
+        assert "dummy" in local_metrics

@@ -1,9 +1,11 @@
+from pathlib import Path
+
 import numpy as np
 import torch
 import xarray
 
 from resoterre.config import BasePlotConfig
-from resoterre.config.metrics import BiasMapConfig, TemporalPowerSpectrumConfig
+from resoterre.config.metrics import BiasMapConfig, SpatioTemporalDistributionConfig, TemporalPowerSpectrumConfig
 from resoterre.pipelines.crcm_emulator import diagnostics_output
 from resoterre.pipelines.crcm_emulator.diagnostics_output import (
     diagnostic_title,
@@ -105,3 +107,10 @@ def test_save_diagnostics_curve_labels_reach_spectrum_figures_only(tmp_path, mon
 
     assert legends[diagnostic_title(SPECTRUM_NAME)] == labels
     assert diagnostic_title("tas/bias_map_historical") in legends
+
+
+def test_save_diagnostics_spatio_temporal_distributions(tmp_path):
+    results = {"tas/spatio_temporal_distribution": torch.arange(200, dtype=torch.float32).reshape(2, 100)}
+    config = SpatioTemporalDistributionConfig(reservoir_size=100, plot=BasePlotConfig(figure_type="violin_plot"))
+    save_diagnostics(results, tmp_path, "baseline", {"tas/spatio_temporal_distribution": config})
+    assert Path(tmp_path, "baseline_tas_spatio_temporal_distribution.png").is_file()

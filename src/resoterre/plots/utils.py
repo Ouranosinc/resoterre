@@ -4,20 +4,21 @@ from collections.abc import Callable
 from typing import Any
 
 import matplotlib.pyplot as plt
-import numpy as np
 
 from resoterre.plots.nd_plots import nd_plot, power_spectrum_plot
+from resoterre.plots.violin_plots import violin_plot
 
 
 FIGURE_FUNCTIONS: dict[str, Callable[..., plt.Figure]] = {
     "nd_plot": nd_plot,
     "power_spectrum": power_spectrum_plot,
+    "violin_plot": violin_plot,
 }
 
 
 def figure_dispatcher(
     figure_type: str,
-    data: np.ndarray,
+    data: Any,
     title: str,
     figure_kwargs: dict[str, Any] | None = None,
 ) -> plt.Figure:
@@ -28,7 +29,7 @@ def figure_dispatcher(
     ----------
     figure_type : str
         The type of figure to create.
-    data : np.ndarray
+    data : Any
         The data to be plotted.
     title : str
         The title of the figure.
