@@ -10,14 +10,25 @@ import yaml
 from pydantic import Field, ValidationError
 
 from resoterre import config_utils
-from resoterre.config import BaseConfig, BasePlotConfig, CRCMEmulatorConfig, OptimizerConfig, RDPSToHRDPSConfig
+from resoterre.config import (
+    BaseConfig,
+    BaseMetricConfig,
+    BasePlotConfig,
+    CRCMEmulatorConfig,
+    CRCMEmulatorInferenceConfig,
+    CRCMEmulatorTrainingConfig,
+    OptimizerConfig,
+    RDPSToHRDPSConfig,
+)
 from resoterre.config.metrics import (
     BiasMapConfig,
     CCCConfig,
     MeanBiasConfig,
     RMSEConfig,
+    TemporalPowerSpectrumConfig,
     WassersteinDistanceConfig,
 )
+from resoterre.config.metrics_climate import DaysAboveThresholdConfig, DaysAboveThresholdMapConfig
 from resoterre.pipelines.crcm_emulator.crcm_emulator_training import CRCMEmulatorTrainingFromConfig
 from resoterre.pipelines.crcm_emulator.crcm_emulator_workflow import crcm_emulator_parse_config
 
@@ -151,6 +162,21 @@ def test_crcm_emulator_nested_config_from_yaml():
             )
         ),
         MeanBiasConfig(),
+        TemporalPowerSpectrumConfig(
+            box_start=(250, 250),
+            box_end=(329, 329),
+            stride=4,
+            plot=BasePlotConfig(figure_type="power_spectrum"),
+        ),
+        DaysAboveThresholdConfig(threshold=303.15, variables=("tas",)),
+        DaysAboveThresholdMapConfig(
+            threshold=303.15,
+            variables=("tas",),
+            plot=BasePlotConfig(
+                figure_type="nd_plot",
+                figure_kwargs={"reverse_i": True, "cmap": "coolwarm", "symmetric": True, "show_range": True},
+            ),
+        ),
     ]
     assert config.inference.evaluation_metrics == [
         RMSEConfig(),
@@ -163,6 +189,21 @@ def test_crcm_emulator_nested_config_from_yaml():
             )
         ),
         MeanBiasConfig(),
+        TemporalPowerSpectrumConfig(
+            box_start=(250, 250),
+            box_end=(329, 329),
+            stride=4,
+            plot=BasePlotConfig(figure_type="power_spectrum"),
+        ),
+        DaysAboveThresholdConfig(threshold=303.15, variables=("tas",)),
+        DaysAboveThresholdMapConfig(
+            threshold=303.15,
+            variables=("tas",),
+            plot=BasePlotConfig(
+                figure_type="nd_plot",
+                figure_kwargs={"reverse_i": True, "cmap": "coolwarm", "symmetric": True, "show_range": True},
+            ),
+        ),
     ]
     assert config.training.device == "cuda"
     assert config.analysis.windows[1] == (datetime(2015, 1, 1), datetime(2100, 12, 31), "ssp245")
@@ -310,3 +351,35 @@ def test_crcm_emulator_parse_config_rejects_unknown_override_key():
     path_yaml = Path(__file__).parents[1] / "configs" / "crcm_emulator" / "crcm_emulator_cnrm_ssp245.yaml"
     with pytest.raises(ValidationError):
         crcm_emulator_parse_config(path_yaml, overrides=["optimizer.learning_rate=1e-4"])
+
+
+def test_crcm_emulator_config_round_trips_through_model_dump():
+    path_yaml = Path(__file__).parents[1] / "configs" / "crcm_emulator" / "crcm_emulator_cnrm_ssp245.yaml"
+    config = crcm_emulator_parse_config(path_yaml)
+    dumped = config.model_dump()
+    round_tripped = CRCMEmulatorConfig.model_validate(dumped)
+    assert round_tripped == config
+
+
+# Values for the fields a metric config requires, so every registered metric can be built with defaults otherwise.
+METRIC_REQUIRED_ARGS = {"quantile": 0.9, "threshold": 303.15}
+
+
+@pytest.mark.parametrize("metric_name", sorted(BaseMetricConfig._registry))
+def test_every_registered_metric_keeps_its_fields_through_model_dump(metric_name):
+    metric_cls = BaseMetricConfig._registry[metric_name]
+    kwargs: dict[str, Any] = {}
+    for field_name, field in metric_cls.model_fields.items():
+        if field.is_required() and field_name != "name":
+            kwargs[field_name] = METRIC_REQUIRED_ARGS[field_name]
+    metric = metric_cls(**kwargs)
+    training = CRCMEmulatorTrainingConfig(validation_metrics=[metric])
+    inference = CRCMEmulatorInferenceConfig(evaluation_metrics=[metric])
+
+    dumped_training = training.model_dump()
+    dumped_inference = inference.model_dump()
+
+    assert dumped_training["validation_metrics"][0] == metric.model_dump()
+    assert dumped_inference["evaluation_metrics"][0] == metric.model_dump()
+    assert CRCMEmulatorTrainingConfig.model_validate(dumped_training) == training
+    assert CRCMEmulatorInferenceConfig.model_validate(dumped_inference) == inference

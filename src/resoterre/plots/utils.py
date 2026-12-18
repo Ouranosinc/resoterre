@@ -1,15 +1,17 @@
 """General plotting utilities for Resoterre."""
 
+from collections.abc import Callable
 from typing import Any
 
 import matplotlib.pyplot as plt
 import numpy as np
 
-from resoterre.plots.nd_plots import nd_plot
+from resoterre.plots.nd_plots import nd_plot, power_spectrum_plot
 
 
-FIGURE_FUNCTIONS = {
+FIGURE_FUNCTIONS: dict[str, Callable[..., plt.Figure]] = {
     "nd_plot": nd_plot,
+    "power_spectrum": power_spectrum_plot,
 }
 
 

@@ -3,7 +3,8 @@ Train the CRCM emulator from a YAML configuration.
 
 Run ``python scripts/crcm_emulator/03_train.py --config configs/crcm_emulator/crcm_emulator_cnrm_ssp245.yaml``
 Training resumes from the latest checkpoint in ``paths.output`` when one exists. Use ``--resume best`` to resume
-from the best checkpoint instead, or ``--resume none`` to always start from scratch. With ``--test``, the best
+from the best checkpoint instead, or ``--resume none`` to always start from scratch. A resumed run keeps logging to the
+Comet ML experiment whose key is stored in ``paths.output/comet_experiment_key.txt``. With ``--test``, the best
 checkpoint is evaluated on ``data.test_periods`` once training is done. Use repeatable ``-o``/``--override`` flags
 (e.g. ``-o optimizer.lr=1e-4 -o training.nb_of_epochs=30``) to override nested YAML fields from the command line.
 """
@@ -14,6 +15,9 @@ from pathlib import Path
 
 from resoterre.pipelines.crcm_emulator.crcm_emulator_training import CRCMEmulatorTrainingFromConfig
 from resoterre.pipelines.crcm_emulator.crcm_emulator_workflow import crcm_emulator_parse_config
+
+
+COMET_KEY_FILE_NAME = "comet_experiment_key.txt"
 
 
 def main(
@@ -59,13 +63,24 @@ def main(
             if not zarr_path.is_dir():
                 raise ValueError(f"No Zarr data for {simulation} under {label}: {zarr_path} not found")
 
-    config.paths.output.mkdir(parents=True, exist_ok=True)
+    output_directory = config.paths.output
+    output_directory.mkdir(parents=True, exist_ok=True)
+    # The Comet ML experiment is created with the trainer, before the checkpoint is loaded, so the key of the
+    # experiment to continue is kept in its own file instead of in the checkpoint.
+    comet_key_file = output_directory / COMET_KEY_FILE_NAME
+    if resume != "none" and config.logger is not None and comet_key_file.is_file():
+        experiment_key = comet_key_file.read_text().strip()
+        logger_config = config.logger.model_copy(update={"experiment_key": experiment_key})
+        config = config.model_copy(update={"logger": logger_config})
     trainer = CRCMEmulatorTrainingFromConfig(config)
+    experiment = trainer.experiment_logger.experiment
+    if experiment is not None and not trainer.experiment_logger.config.offline:
+        comet_key_file.write_text(experiment.get_key())
     if len(trainer.dataset) == 0:
         raise ValueError("No training samples match training_periods and the selected variables.")
     if resume != "none":
         try:
-            trainer.load_state(config.paths.output, tag=resume)
+            trainer.load_state(output_directory, tag=resume)
             print(f"Resuming from the {resume} checkpoint at epoch {trainer.epoch_counter}.")
         except FileNotFoundError:
             if resume == "best":

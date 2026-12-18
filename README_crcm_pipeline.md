@@ -203,6 +203,9 @@ With `--test`, `03_train.py` evaluates the best checkpoint once training is done
 
 By default, the run train script does not run --test as to avoid overfitting to the test data.
 
+A resumed run (`--resume latest` or `best`) keeps logging to the same Comet ML experiment, whose key is stored in
+`<paths.output>/comet_experiment_key.txt`. Delete that file or use `--resume none` to start a new experiment. Not supported in offline mode.
+
 Both `03_train.py` and `04_inference.py` accept repeatable `-o` / `--override key.path=value` flags to override nested
 YAML fields without duplicating the config file (values are parsed as YAML and validated against the config schema):
 
