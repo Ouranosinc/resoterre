@@ -18,6 +18,7 @@ from resoterre.config import (
     BasePlotConfig,
     CRCMEmulatorConfig,
     CRCMEmulatorDataConfig,
+    CRCMEmulatorInferenceConfig,
     CRCMEmulatorLossConfig,
     CRCMEmulatorModelConfig,
     CRCMEmulatorPathsConfig,
@@ -31,6 +32,7 @@ from resoterre.config.metrics import (
     MeanBiasConfig,
     RMSEConfig,
     SpatioTemporalDistributionConfig,
+    TemporalPowerSpectrumConfig,
     TemporalQuantileBiasConfig,
     TemporalQuantileBiasMapConfig,
 )
@@ -600,6 +602,7 @@ def test_crcm_emulator_consolidation_weights_losses_by_batch_size():
         running_validation_metrics=RunningMetrics(),
         validation_metrics=MultiTimeseries(),
         validation_diagnostics={},
+        validation_data_loaders={},
         metric_config_mapping={},
     )
     consolidator = crcm_emulator_training.CRCMEmulatorTrainingFromConfig
@@ -847,7 +850,8 @@ def test_evaluate_uses_active_metric_configuration(tmp_path: Path, monkeypatch: 
     output[:, 1] = -1.0
     monkeypatch.setattr(runner, "forward_batch", MagicMock(return_value=(target, target, output)))
     results = runner.evaluate(
-        [{}], evaluation_metrics=[DaysAboveThresholdConfig(variables=["tas", "pr"], threshold=290.0, days_per_year=4.0)]
+        td.DataLoader([{}], batch_size=None),
+        evaluation_metrics=[DaysAboveThresholdConfig(variables=["tas", "pr"], threshold=290.0, days_per_year=4.0)],
     )
     assert results["tas/days_above_threshold_threshold_290_days_per_year_4"] == pytest.approx(4.0)
     assert results["pr/days_above_threshold_threshold_290_days_per_year_4"] == pytest.approx(0.0)
@@ -1203,3 +1207,207 @@ def test_reservoir_based_validation_metric_figures():
         assert Path(
             tmp_dir, "validation_pr-temporal_quantile_bias_map_reservoir_size_1000_quantile_0p75_historical-0.png"
         ).is_file()
+
+
+class _FakeGCMDataset:
+    """GCM zarr stand-in: cell (ci, cj) holds a sine of frequency index 1 + (ci % 4) * 4 + (cj % 4) over 64 days."""
+
+    num_days = 64
+
+    def __init__(self, num_cells: int) -> None:
+        time = np.arange(self.num_days + 10)  # 10 extra days, so that gcm indices differ from row numbers
+        cells_i, cells_j = np.meshgrid(np.arange(num_cells), np.arange(num_cells), indexing="ij")
+        frequency_index = 1 + (cells_i % 4) * 4 + (cells_j % 4)
+        data = np.sin(2 * np.pi * frequency_index[None] * time[:, None, None] / self.num_days)
+        self.gcm = xarray.Dataset({"tas": (("time", "rlat", "rlon"), data)})
+        self.valid_time_idx = {"GCM_ssp245_r1": [(gcm_idx, gcm_idx - 5) for gcm_idx in range(5, 5 + self.num_days)]}
+
+    def get_open_dataset(self, dataset_type: str, key: str) -> xarray.Dataset:
+        return self.gcm
+
+
+def test_add_gcm_power_spectra_appends_the_spectrum_of_the_cells_under_the_box():
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        runner = _two_variable_runner(tmp_dir, CRCMEmulatorLossConfig())  # tile_size 128, coarsen_factor 4
+    # pixels i 8, 12 -> cells 2, 3; pixels j 12, 16 -> cells 3, 4
+    config = TemporalPowerSpectrumConfig(box_start=(8, 12), box_end=(15, 19), stride=4)
+    name = config.unique_string("tas")
+    runner.metric_config_mapping = {name: config}
+    num_rows = _FakeGCMDataset.num_days // 2
+    stage_01_result = torch.ones(num_rows, 3)
+    results: dict[str, Any] = {name: stage_01_result, "tas/rmse": 1.0}
+
+    runner.add_gcm_power_spectra(results=results, dataset=_FakeGCMDataset(num_cells=32), key=None)
+
+    assert results["tas/rmse"] == 1.0
+    assert results[name].shape == (num_rows, 4)
+    assert torch.equal(results[name][:, :3], stage_01_result)
+    gcm_power = results[name][:, 3]
+    peak_frequency_indices = set((torch.nonzero(gcm_power > 1e-3 * gcm_power.max()).flatten() + 1).tolist())
+    # cells (2, 3), (2, 4), (3, 3), (3, 4)
+    assert peak_frequency_indices == {12, 9, 16, 13}
+
+
+@pytest.mark.parametrize(("key", "expected_reads"), [("historical", 1), (None, 2)])
+def test_add_gcm_power_spectra_reads_the_gcm_once_per_period_key(key, expected_reads):
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        runner = _two_variable_runner(tmp_dir, CRCMEmulatorLossConfig())
+    config = TemporalPowerSpectrumConfig(box_start=(8, 12), box_end=(15, 19), stride=4)
+    name = config.unique_string("tas")
+    runner.metric_config_mapping = {name: config}
+    dataset = _FakeGCMDataset(num_cells=32)
+    dataset.get_open_dataset = MagicMock(return_value=dataset.gcm)  # type: ignore[method-assign]
+    num_rows = _FakeGCMDataset.num_days // 2
+
+    first_results: dict[str, Any] = {name: torch.ones(num_rows, 3)}
+    runner.add_gcm_power_spectra(results=first_results, dataset=dataset, key=key)
+    second_results: dict[str, Any] = {name: torch.ones(num_rows, 3)}
+    runner.add_gcm_power_spectra(results=second_results, dataset=dataset, key=key)
+
+    assert dataset.get_open_dataset.call_count == expected_reads
+    assert torch.equal(second_results[name], first_results[name])
+
+
+@pytest.mark.parametrize(
+    ("variable", "num_rows", "crcm_units"),
+    [("pr", 32, "kg m-2 s-1"), ("tas", 33, "K"), ("tas", 32, "degC")],
+    ids=["variable_not_in_gcm_zarr", "row_count_mismatch", "units_mismatch"],
+)
+def test_add_gcm_power_spectra_keeps_two_curves_and_warns_when_the_gcm_does_not_fit(
+    variable, num_rows, crcm_units, monkeypatch, caplog
+):
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        runner = _two_variable_runner(tmp_dir, CRCMEmulatorLossConfig())
+    monkeypatch.setattr(crcm_variables[variable], "units", crcm_units)
+    config = TemporalPowerSpectrumConfig(box_start=(8, 12), box_end=(15, 19), stride=4)
+    name = config.unique_string(variable)
+    runner.metric_config_mapping = {name: config}
+    stage_01_result = torch.ones(num_rows, 3)
+    results: dict[str, Any] = {name: stage_01_result}
+
+    with caplog.at_level("WARNING"):
+        runner.add_gcm_power_spectra(results=results, dataset=_FakeGCMDataset(num_cells=32), key="historical")
+
+    assert results[name] is stage_01_result
+    assert any(record.levelname == "WARNING" and name in record.getMessage() for record in caplog.records)
+
+
+class _MockDatasetWithGCM(CRCMEmulatorMockDataset):
+    """Mock samples for the model, with the raw GCM zarr of ``_FakeGCMDataset`` on the same days."""
+
+    def __init__(self) -> None:
+        super().__init__(num_samples=_FakeGCMDataset.num_days, tile_size=128, coarsen_factor=4)
+        fake_gcm = _FakeGCMDataset(num_cells=32)
+        self.gcm = fake_gcm.gcm
+        self.valid_time_idx = fake_gcm.valid_time_idx
+
+    def get_open_dataset(self, dataset_type: str, key: str) -> xarray.Dataset:
+        return self.gcm
+
+
+def test_validation_and_evaluate_report_the_gcm_curve():
+    spectrum_config = TemporalPowerSpectrumConfig(variables=["tas"], box_start=(8, 12), box_end=(15, 19), stride=4)
+    name = spectrum_config.unique_string("tas")
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        runner = _two_variable_runner(tmp_dir, CRCMEmulatorLossConfig())
+    training = runner.config.training.model_copy(update={"validation_metrics": [spectrum_config]})
+    inference = runner.config.inference.model_copy(update={"evaluation_metrics": [spectrum_config]})
+    # set after init, so that no dataset is built from zarr files; the key names the period in the results
+    data = runner.config.data.model_copy(
+        update={"validation_periods": {"historical": [datetime(2000, 1, 1), datetime(2000, 3, 4)]}}
+    )
+    runner.config = runner.config.model_copy(update={"data": data, "training": training, "inference": inference})
+    runner.dataset = _MockDatasetWithGCM()
+    runner.init_unet()
+    data_loader = td.DataLoader(runner.dataset, batch_size=4, shuffle=False)
+    runner.validation_data_loaders = {"historical": data_loader}
+    runner.validation_data_loader = data_loader
+    num_rows = _FakeGCMDataset.num_days // 2
+
+    runner.validation_loop(epoch=1)
+    results = runner.evaluate(data_loader)
+
+    assert runner.validation_diagnostics[f"{name}_historical"].shape == (num_rows, 4)
+    assert results[name].shape == (num_rows, 4)
+    assert torch.equal(results[name][:, 3], runner.validation_diagnostics[f"{name}_historical"][:, 3])
+    assert set(runner.gcm_power_spectra) == {f"{name}_historical"}
+
+
+def test_add_gcm_power_spectra_skips_simulations_without_days_in_the_period():
+    # Every simulation gets an entry in valid_time_idx, e.g. the SSP simulation is empty in the historical period.
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        runner = _two_variable_runner(tmp_dir, CRCMEmulatorLossConfig())
+    config = TemporalPowerSpectrumConfig(box_start=(8, 12), box_end=(15, 19), stride=4)
+    name = config.unique_string("tas")
+    runner.metric_config_mapping = {name: config}
+    num_rows = _FakeGCMDataset.num_days // 2
+    dataset = _FakeGCMDataset(num_cells=32)
+    one_simulation_results: dict[str, Any] = {name: torch.ones(num_rows, 3)}
+    runner.add_gcm_power_spectra(results=one_simulation_results, dataset=dataset, key=None)
+
+    dataset.valid_time_idx["GCM_historical_r1"] = []
+    results: dict[str, Any] = {name: torch.ones(num_rows, 3)}
+    runner.add_gcm_power_spectra(results=results, dataset=dataset, key=None)
+
+    torch.testing.assert_close(results[name], one_simulation_results[name])
+
+
+def test_evaluate_by_key_reports_reservoir_metrics_per_variable(tmp_path: Path) -> None:
+    config = CRCMEmulatorConfig(
+        experiment_name="test",
+        preprocessing=CRCMEmulatorPreprocessingConfig(
+            gcm=CRCMEmulatorSourcePreprocessingConfig(path=tmp_path),
+            crcm=CRCMEmulatorSourcePreprocessingConfig(path=tmp_path),
+        ),
+        data=CRCMEmulatorDataConfig(crcm_variables=["tas"], emission_names=[]),
+        inference=CRCMEmulatorInferenceConfig(
+            evaluation_metrics=[
+                TemporalQuantileBiasConfig(reservoir_size=100, quantile=0.75),
+                TemporalQuantileBiasMapConfig(reservoir_size=100, quantile=0.75),
+                SpatioTemporalDistributionConfig(reservoir_size=100),
+            ]
+        ),
+        logger=ExperimentLoggerConfig(disabled=True, offline_directory=tmp_path),
+    )
+    runner = crcm_emulator_training.CRCMEmulatorTrainingFromConfig(config=config)
+    runner.models["UNet"] = UNet(
+        in_channels=3,
+        out_channels=1,
+        kernel_size=3,
+        initial_nb_of_hidden_channels=8,
+        depth=2,
+        resolution_increase_layers=2,
+        go_to_1x1=True,
+        h_in=32,
+        w_in=32,
+        linear_size=2,
+        reduction_ratio=None,
+        linear_embedding_sizes=[32, 64],
+    )
+    batches = []
+    for _ in range(2):
+        batch = {
+            "input_first_block": torch.rand((4, 3, 32, 32)),
+            "target": torch.rand((4, 1, 128, 128)),
+            "month": torch.randint(1, 13, (4,)),
+            "day": torch.randint(1, 32, (4,)),
+        }
+        batches.append(batch)
+
+    class DummyIterableDataset(td.IterableDataset):  # type: ignore[misc]
+        def __init__(self, batches: list[Any]) -> None:
+            self.batches = batches
+
+        def __iter__(self) -> Any:
+            return iter(self.batches)
+
+    data_loader = td.DataLoader(DummyIterableDataset(batches), batch_size=None)
+
+    results = runner.evaluate_by_key({"historical": data_loader})
+
+    assert isinstance(results["tas/temporal_quantile_bias_reservoir_size_100_quantile_0p75_historical"], float)
+    quantile_map = results["tas/temporal_quantile_bias_map_reservoir_size_100_quantile_0p75_historical"]
+    assert quantile_map.shape == (128, 128)
+    distribution = results["tas/spatio_temporal_distribution_reservoir_size_100_historical"]
+    assert distribution.shape == (2, 8 * 128 * 128)
+    assert not [name for name in results if name.startswith("_reservoir")]

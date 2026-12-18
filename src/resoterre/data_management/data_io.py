@@ -103,12 +103,10 @@ class SampleReservoir:
         available[keep[keep < self.size]] = False
         slots = np.nonzero(available)[0]
         if incoming.size > 0:
-            if isinstance(batch, torch.Tensor) and batch.device.type == "cuda" and self.reservoir.device.type == "cpu":
-                indices = torch.as_tensor(incoming, dtype=torch.long, device=batch.device)
-                selected = batch.detach().index_select(0, indices).cpu()
-                self.reservoir[slots] = selected
-            else:
-                self.reservoir[slots] = batch[incoming]
+            selected = batch[incoming]
+            if isinstance(batch, torch.Tensor):
+                selected = selected.to(self.reservoir.device)
+            self.reservoir[slots] = selected
             self._priorities[slots] = priorities[incoming]
 
         self.size = new_size

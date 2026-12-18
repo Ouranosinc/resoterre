@@ -40,7 +40,7 @@ from resoterre.config.downscaling import (
     RDPSToHRDPSTrainingConfig,
     UNetReconstructionRunnerConfig,
 )
-from resoterre.config.metrics import BaseMetricConfig
+from resoterre.config.metrics import BaseMetricConfig, MetricConfig
 from resoterre.config.ml import (
     DataLoaderConfig,
     DenseUNetConfig,
@@ -76,6 +76,7 @@ __all__ = [
     "HRDPSToZarrConfig",
     "LossPlotConfig",
     "MachineLearningDataPlotConfig",
+    "MetricConfig",
     "NeuralNetworkLoopConfig",
     "NeuralNetworksManagerConfig",
     "OptimizerConfig",

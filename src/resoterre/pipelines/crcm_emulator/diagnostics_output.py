@@ -1,4 +1,4 @@
-"""Save the non-single-valued metrics (e.g. bias maps) of the CRCM emulator evaluations to disk."""
+"""Save the non-single-valued metrics (e.g. bias maps, power spectra) of the CRCM emulator evaluations to disk."""
 
 from pathlib import Path
 from typing import Any
@@ -96,9 +96,10 @@ def save_diagnostics(
     output_directory: Path,
     prefix: str,
     metric_mapping: dict[str, BaseMetricConfig],
+    curve_labels: list[str] | None = None,
 ) -> list[Path]:
     """
-    Save the two-dimensional results (e.g. bias maps) as a NetCDF file and, when configured, as figures.
+    Save the two-dimensional results: maps (e.g. bias maps) in a NetCDF file, and figures when configured.
 
     Parameters
     ----------
@@ -109,7 +110,11 @@ def save_diagnostics(
     prefix : str
         Prefix of the output files.
     metric_mapping : dict[str, BaseMetricConfig]
-        Metric config by metric name. Results of a metric that is not in the mapping are saved in the NetCDF file only.
+        Metric config by result name. Its ``result_kind`` tells maps from other results (e.g. power spectra).
+        Results that are not in the mapping are treated as maps and saved in the NetCDF file only.
+    curve_labels : list[str], optional
+        Labels of the curves in the figures of ``"curves"`` results (e.g. power spectra), replacing the defaults of
+        the figure function. Used to label the interpolation baseline as such instead of "prediction".
 
     Returns
     -------
@@ -118,41 +123,62 @@ def save_diagnostics(
 
     Notes
     -----
-    The NetCDF file ``<prefix>_diagnostics.nc`` has one variable per result, named ``<variable>_<metric>_<key>``, with
-    dimensions (rlat, rlon). The figures are saved as ``<prefix>_<variable>_<metric>_<key>.png``.
+    The NetCDF file ``<prefix>_diagnostics.nc`` has one variable per map, named ``<variable>_<metric>_<key>``, with
+    dimensions (rlat, rlon). It is not written when there are no maps. The figures are saved as
+    ``<prefix>_<variable>_<metric>_<key>.png``.
     """
-    maps = {
+    two_dimensional_results = {
         name: value.detach().cpu().numpy() if isinstance(value, torch.Tensor) else np.asarray(value)
         for name, value in results.items()
         if not isinstance(value, (int, float)) and np.ndim(value) == 2
     }
-    if not maps:
+    if not two_dimensional_results:
         return []
+    maps = {}
+    for name, data in two_dimensional_results.items():
+        kind = "map"
+        if name in metric_mapping:
+            kind = metric_mapping[name].result_kind
+        if kind == "map":
+            maps[name] = data
     output_directory.mkdir(parents=True, exist_ok=True)
     paths = []
-    dataset = xarray.Dataset(
-        {
-            file_safe_name(name): (("rlat", "rlon"), data, {"units": units} if (units := variable_units(name)) else {})
-            for name, data in maps.items()
-        }
-    )
-    path_netcdf = Path(output_directory, f"{prefix}_diagnostics.nc")
-    dataset.to_netcdf(path_netcdf, engine="h5netcdf")
-    paths.append(path_netcdf)
-    for name, data in maps.items():
+    if maps:
+        dataset = xarray.Dataset(
+            {
+                file_safe_name(name): (
+                    ("rlat", "rlon"),
+                    data,
+                    {"units": units} if (units := variable_units(name)) else {},
+                )
+                for name, data in maps.items()
+            }
+        )
+        path_netcdf = Path(output_directory, f"{prefix}_diagnostics.nc")
+        dataset.to_netcdf(path_netcdf, engine="h5netcdf")
+        paths.append(path_netcdf)
+    for name, data in two_dimensional_results.items():
         if metric_mapping.get(name) is None:
             continue
         metric_config = metric_mapping[name]
         if metric_config.plot is None or metric_config.plot.figure_type is None:
             continue
         plot_kwargs = diagnostic_plot_kwargs(name, metric_config.plot.figure_type)
-        # ToDo: data for TDigest needs to be transformed.
+        figure_kwargs = dict(metric_config.plot.figure_kwargs)
+        if curve_labels is not None and metric_config.result_kind == "curves":
+            figure_kwargs["labels"] = curve_labels
+        if metric_config.plot.figure_type == "violin_plot":
+            # ToDo: this should be an object method somewhere else
+            data = [
+                {"data": data[0, :], "side": "low", "color": "red", "label": "Target"},
+                {"data": data[1, :], "side": "high", "color": "dodgerblue", "label": "Output"},
+            ]
         figure = figure_dispatcher(
             figure_type=metric_config.plot.figure_type,
             data=data,
-            title=plot_kwargs.get("title", ""),
+            title=diagnostic_title(name),
             figure_kwargs={
-                **metric_config.plot.figure_kwargs,
+                **figure_kwargs,
                 **{k: v for k, v in plot_kwargs.items() if k != "title"},
             },
         )

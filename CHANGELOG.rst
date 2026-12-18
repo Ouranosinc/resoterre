@@ -12,6 +12,10 @@ Changes
 ^^^^^^^
 * Add spatio-temporal distribution metric (:issue:`197`, :pull:`238`)
 * Add support for shared running validation state across metrics (:pull:`238`)
+* Add a ``temporal_power_spectrum`` metric comparing target, prediction and GCM power over a box of pixels, plotted on log-log axes (:issue:`196`, :pull:`253`).
+* Keep logging to the same Comet ML experiment when CRCM emulator training is resumed. (:pull:`253`)
+* Fix ``model_dump()`` dropping metric subclass fields (e.g. ``threshold``) from ``validation_metrics`` and ``evaluation_metrics`` (:pull:`253`).
+* Close validation metric figures after logging them to Comet ML, fixing a memory leak and the "More than 20 figures have been opened" warning during training (:pull:`253`).
 * Add ``AsymmetricMAELoss`` (``asymmetric_mae``) for CRCM emulator precipitation training (requiring ``mm_per_day`` target normalization) with automatic per-pixel Gamma parameter fitting and NetCDF caching via ``loss.gamma_params_path``. (:issue:`230`, :pull:`252`).
 * Add repeatable ``-o``/``--override key.path=value`` CLI config overrides to CRCM emulator ``03_train.py`` and ``04_inference.py`` via ``apply_config_overrides`` in ``resoterre.config_utils``. (:issue:`249`, :pull:`251`).
 * Update CRCM emulator default configuration values based on the first round of ablations. (:pull:`247`).

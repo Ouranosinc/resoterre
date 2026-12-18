@@ -9,6 +9,7 @@ from collections import namedtuple
 from pathlib import Path
 from typing import Any
 
+import matplotlib.pyplot as plt
 import numpy as np
 import torch
 from safetensors.torch import save_file as save_as_safetensors
@@ -605,6 +606,7 @@ class NNTraining(ABC):
                 figure_kwargs={**plot_config.figure_kwargs, **{k: v for k, v in plot_kwargs.items() if k != "title"}},
             )
             self.experiment_logger.log_figure(figure, name=f"validation_{key}", step=self.total_iterations)
+            plt.close(figure)
 
     def validation_loop(self, epoch: int) -> None:
         """

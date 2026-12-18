@@ -16,22 +16,18 @@
 # time taken: ~ 1 hour on mila cluster
 set -euo pipefail
 
-CONFIG_FILE=$(realpath "${1:?Usage: sbatch run_files/run_baselines_crcm_pipeline.sh <config_file.yaml> <workflow_dir>}")
+CONFIG_FILE=${1:?Usage: sbatch run_files/run_baselines_crcm_pipeline.sh <config_file.yaml> <workflow_dir>}
 WORKFLOW_DIR=${2:?Usage: sbatch run_files/run_baselines_crcm_pipeline.sh <config_file.yaml> <workflow_dir>}
 
 cd "${SLURM_SUBMIT_DIR:-$(pwd)}"
 mkdir -p logs "$WORKFLOW_DIR/logs/bucket"
-export PATH="$HOME/.local/bin:$PATH"
-export PYTHONUNBUFFERED=1
-
-# Node-local venv: imports are much faster than from network storage when 48 processes start.
-uv venv "$SLURM_TMPDIR/venv"
-UV_PROJECT_ENVIRONMENT="$SLURM_TMPDIR/venv" uv sync --all-extras --all-groups
-source "$SLURM_TMPDIR/venv/bin/activate"
+# Node-local venv built fresh from the lockfile on each run (see run_setup.sh): imports are much faster than from
+# network storage when 48 processes start. Sets CONFIG to the absolute config path.
+source run_files/run_setup.sh "$CONFIG_FILE" "$PWD"
 
 python3 -m snakemake \
     -s scripts/meta_workflows/crcm_emulator/rules/03_baseline.smk \
     -j "${SLURM_CPUS_PER_TASK:-1}" \
     --rerun-incomplete \
-    --config config_yaml="$CONFIG_FILE" \
+    --config config_yaml="$CONFIG" \
     --directory "$WORKFLOW_DIR"

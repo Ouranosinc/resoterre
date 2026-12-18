@@ -13,7 +13,7 @@ metrics, as for the trained model (``04_inference.py``). The results are written
 ``<paths.baselines_out_dirs[interpolation]>/interpolation_baseline_<split>_results.json``. If found, training
 reuses these files (``training.log_interpolation_baseline``) instead of scoring the baseline again. Two-dimensional
 metrics (e.g. ``bias_map``) are saved next to them as ``interpolation_baseline_<split>_diagnostics.nc`` and, for the
-metrics of ``plot.metric_mapping``, as PNG figures.
+metrics with a ``plot`` config, as PNG figures.
 """
 
 import argparse
@@ -25,6 +25,10 @@ from resoterre.pipelines.crcm_emulator.crcm_emulator_workflow import (
     crcm_emulator_parse_config,
 )
 from resoterre.pipelines.crcm_emulator.diagnostics_output import save_diagnostics
+
+
+# The baseline is scored like the model, so its curve takes the place of the prediction in the curve figures.
+BASELINE_CURVE_LABELS = ["target (CRCM)", "interpolation baseline"]
 
 
 def main(config_path: Path, test: bool = False) -> None:
@@ -52,7 +56,13 @@ def main(config_path: Path, test: bool = False) -> None:
         for name, value in single_valued_results(results).items():
             print(f"{name}: {value}")
         print(f"Saved baseline {split} results to {output_path}")
-        for path in save_diagnostics(results, output_path.parent, f"interpolation_baseline_{split}", metric_mapping):
+        for path in save_diagnostics(
+            results,
+            output_path.parent,
+            f"interpolation_baseline_{split}",
+            metric_mapping,
+            curve_labels=BASELINE_CURVE_LABELS,
+        ):
             print(f"Saved baseline {split} diagnostic to {path}")
 
 

@@ -3,7 +3,7 @@
 import re
 from typing import Any, ClassVar, Literal, Self
 
-from pydantic import model_validator
+from pydantic import SerializeAsAny, model_validator
 
 from resoterre.config.base import BaseConfig, BasePlotConfig
 
@@ -20,11 +20,16 @@ class BaseMetricConfig(BaseConfig):
         List of variables to compute the metric for. Default is all variables.
     plot : BasePlotConfig, optional
         Plot configuration for the metric.
+    result_kind : str
+        Class attribute, not a configuration field. What a non-scalar result of the metric is: ``"map"`` for an
+        (rlat, rlon) map, ``"curves"`` for an (N, 1 + curves) array with the x values in the first column.
     """
 
     name: str
     variables: tuple[str, ...] | None = None
     plot: BasePlotConfig | None = None
+
+    result_kind: ClassVar[str] = "map"
 
     _registry: ClassVar[dict[str, type["BaseMetricConfig"]]] = {}
 
@@ -110,10 +115,17 @@ class BaseMetricConfig(BaseConfig):
                         v = f"{v:.6g}"
                     v = str(v).replace("-", "neg").replace("+", "pos").replace(".", "p")
                     v = re.sub(r"[^a-zA-Z0-9_-]", "", v)
+                if isinstance(v, tuple):
+                    v = "_".join(str(item) for item in v)
                 metric_str += f"_{k}_{v}"
         if target_variable is not None:
             metric_str = f"{target_variable}/{metric_str}"
         return metric_str
+
+
+# Type to use for any field holding metric configs. Pydantic dumps a field by its declared type, so a plain
+# BaseMetricConfig field would drop the subclass fields (threshold, quantile, box_start, ...) from model_dump().
+MetricConfig = SerializeAsAny[BaseMetricConfig]
 
 
 class RMSEConfig(BaseMetricConfig):
@@ -187,6 +199,8 @@ class SpatioTemporalDistributionConfig(BaseMetricConfig):
     name: Literal["spatio_temporal_distribution"] = "spatio_temporal_distribution"
     reservoir_size: int
 
+    result_kind: ClassVar[str] = "distributions_samples"
+
 
 class TemporalQuantileBiasConfig(BaseMetricConfig):
     """
@@ -224,3 +238,31 @@ class TemporalQuantileBiasMapConfig(BaseMetricConfig):
     name: Literal["temporal_quantile_bias_map"] = "temporal_quantile_bias_map"
     reservoir_size: int
     quantile: float
+
+
+class TemporalPowerSpectrumConfig(BaseMetricConfig):
+    """
+    Temporal power spectrum metric configuration.
+
+    Attributes
+    ----------
+    variables : tuple[str, ...], optional
+        List of variables to compute the metric for. Default is all variables.
+    plot : PlotConfig, optional
+        Plot configuration for the metric.
+    name : Literal["temporal_power_spectrum"]
+        Name of the temporal power spectrum metric.
+    box_start : tuple[int, int]
+        Pixel indices (i, j) of the first pixel of the box, included.
+    box_end : tuple[int, int], optional
+        Pixel indices (i, j) of the last pixel of the box, included. Default is up to the image edge.
+    stride : int
+        Keep every stride-th pixel of the box, in both directions.
+    """
+
+    name: Literal["temporal_power_spectrum"] = "temporal_power_spectrum"
+    box_start: tuple[int, int] = (0, 0)
+    box_end: tuple[int, int] | None = None
+    stride: int = 8
+
+    result_kind: ClassVar[str] = "curves"

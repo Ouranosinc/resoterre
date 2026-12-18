@@ -22,7 +22,7 @@ EXTRA_ARGS=("${@:3}")
 
 cd "${SLURM_SUBMIT_DIR:-$(pwd)}"
 mkdir -p logs
-source .venv/bin/activate
-export PYTHONUNBUFFERED=1
+# Node-local venv built fresh from the lockfile on each run (see run_setup.sh); sets CONFIG to the absolute config path.
+source run_files/run_setup.sh "$CONFIG_FILE" "$PWD"
 
-srun python scripts/crcm_emulator/04_inference.py --config "$CONFIG_FILE" --checkpoint "$CHECKPOINT" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}"
+srun python scripts/crcm_emulator/04_inference.py --config "$CONFIG" --checkpoint "$CHECKPOINT" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}"

@@ -6,9 +6,11 @@ from typing import Annotated, Any
 
 from pydantic import Field, model_validator
 
+# Imported for its side effect: it registers the climate metric configs, so their names resolve in YAML files.
+from resoterre.config import metrics_climate  # noqa: F401
 from resoterre.config.base import BaseConfig
 from resoterre.config.data import CRCMEmulatorAnalysisConfig, CRCMEmulatorDataConfig, CRCMEmulatorPreprocessingConfig
-from resoterre.config.metrics import BaseMetricConfig, RMSEConfig
+from resoterre.config.metrics import MetricConfig, RMSEConfig
 from resoterre.config.ml import OptimizerConfig
 
 
@@ -38,6 +40,9 @@ class ExperimentLoggerConfig(BaseConfig):
     log_code : bool
         Whether to let Comet ML automatically capture and upload the calling script's source code.
         Defaults to False.
+    experiment_key : str, optional
+        Key of an existing Comet ML experiment to continue logging to, instead of creating a new one. Set by
+        ``03_train.py`` when resuming a run; ignored in offline mode.
     """
 
     api_key: str | None = None
@@ -49,6 +54,7 @@ class ExperimentLoggerConfig(BaseConfig):
     offline_directory: Path | str | None = None
     disabled: bool = False
     log_code: bool = False
+    experiment_key: str | None = None
 
 
 class CRCMEmulatorPathsConfig(BaseConfig):
@@ -186,7 +192,7 @@ class CRCMEmulatorTrainingConfig(BaseConfig):
     lr_warmup_steps: int = Field(default=0, ge=0)
     lr_min: float = Field(default=0.0, ge=0.0)
     early_stopping_patience: int | None = Field(default=None, ge=1)
-    validation_metrics: list[BaseMetricConfig] = Field(default_factory=lambda: [RMSEConfig()])
+    validation_metrics: list[MetricConfig] = Field(default_factory=lambda: [RMSEConfig()])
     log_interpolation_baseline: bool = False
     # TODO: not used, consider removing
     num_threads: int = 2
@@ -212,7 +218,7 @@ class CRCMEmulatorInferenceConfig(BaseConfig):
     variables: list[str] = Field(default_factory=list)
     periods: list[list[datetime]] | None = None
     device: str | None = None
-    evaluation_metrics: list[BaseMetricConfig] = Field(default_factory=lambda: [RMSEConfig()])
+    evaluation_metrics: list[MetricConfig] = Field(default_factory=lambda: [RMSEConfig()])
 
 
 class CRCMEmulatorDebugConfig(BaseConfig):
@@ -251,8 +257,6 @@ class CRCMEmulatorConfig(BaseConfig):
         Data loading configuration for training.
     model : CRCMEmulatorModelConfig
         U-Net model configuration.
-    plot : CRCMEmulatorPlotConfig
-        Plotting configuration.
     optimizer : OptimizerConfig
         Optimizer configuration. Default learning rate is 3e-4.
     loss : CRCMEmulatorLossConfig
@@ -261,8 +265,6 @@ class CRCMEmulatorConfig(BaseConfig):
         Training loop configuration.
     inference : CRCMEmulatorInferenceConfig
         Inference configuration.
-    metrics : CRCMEmulatorMetricConfig
-        Shared metric thresholds and annualization settings for all evaluation paths.
     debug : CRCMEmulatorDebugConfig
         Debugging figures configuration.
     analysis : CRCMEmulatorAnalysisConfig

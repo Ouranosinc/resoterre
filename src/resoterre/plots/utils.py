@@ -5,12 +5,13 @@ from typing import Any
 
 import matplotlib.pyplot as plt
 
-from resoterre.plots.nd_plots import nd_plot
+from resoterre.plots.nd_plots import nd_plot, power_spectrum_plot
 from resoterre.plots.violin_plots import violin_plot
 
 
 FIGURE_FUNCTIONS: dict[str, Callable[..., plt.Figure]] = {
     "nd_plot": nd_plot,
+    "power_spectrum": power_spectrum_plot,
     "violin_plot": violin_plot,
 }
 

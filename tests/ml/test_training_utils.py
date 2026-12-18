@@ -2,6 +2,7 @@ import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 import torch
@@ -552,5 +553,8 @@ def test_log_validation_metrics_to_experiment_local_figure():
             plot_data_transform=lambda x: x.numpy(),
             diagnostic_plot_kwargs=lambda name, figure_type: {"title": name},
         )
+        open_figures_before = plt.get_fignums()
         training_utils.NNTraining.log_validation_metrics_to_experiment(dummy_class, epoch=1)  # type: ignore[arg-type]
         assert Path(tmp_dir, "validation_tas-bias_map-0.png").is_file()
+        # Figures are closed after logging, otherwise they pile up over the validations of a run.
+        assert plt.get_fignums() == open_figures_before
