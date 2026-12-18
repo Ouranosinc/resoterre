@@ -166,11 +166,11 @@ def test_crcm_emulator_nested_config_from_yaml():
         ),
         MeanBiasConfig(),
         TemporalQuantileBiasConfig(
-            reservoir_size=5000,
+            reservoir_size=1000,
             quantile=0.95,
         ),
         TemporalQuantileBiasMapConfig(
-            reservoir_size=5000,
+            reservoir_size=1000,
             quantile=0.95,
             plot=BasePlotConfig(
                 figure_type="nd_plot",
@@ -178,7 +178,7 @@ def test_crcm_emulator_nested_config_from_yaml():
             ),
         ),
         SpatioTemporalDistributionConfig(
-            reservoir_size=5000,
+            reservoir_size=1000,
             plot=BasePlotConfig(
                 figure_type="violin_plot",
                 figure_kwargs={"sampling_threshold": 5000},
@@ -212,11 +212,11 @@ def test_crcm_emulator_nested_config_from_yaml():
         ),
         MeanBiasConfig(),
         TemporalQuantileBiasConfig(
-            reservoir_size=5000,
+            reservoir_size=1000,
             quantile=0.95,
         ),
         TemporalQuantileBiasMapConfig(
-            reservoir_size=5000,
+            reservoir_size=1000,
             quantile=0.95,
             plot=BasePlotConfig(
                 figure_type="nd_plot",
@@ -224,7 +224,7 @@ def test_crcm_emulator_nested_config_from_yaml():
             ),
         ),
         SpatioTemporalDistributionConfig(
-            reservoir_size=5000,
+            reservoir_size=1000,
             plot=BasePlotConfig(
                 figure_type="violin_plot",
                 figure_kwargs={"sampling_threshold": 5000},

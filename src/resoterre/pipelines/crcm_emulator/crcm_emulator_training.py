@@ -40,7 +40,7 @@ from resoterre.pipelines.crcm_emulator.metrics import (
     denormalize_crcm,
     mean_power_spectrum,
     metrics_to_floats,
-    per_variable_metrics,
+    process_batch_metric,
     running_consolidation,
 )
 from resoterre.plots.ml_sample_plot import balanced_ml_sample_figure
@@ -438,53 +438,53 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
         self.optimizers["UNet"].step()
         self.metrics.add_concurrent_values(None, metrics_to_floats(metrics))
 
-    def process_batch_metric(
-        self,
-        metrics: dict[str, Any],
-        metric_config: BaseMetricConfig,
-        metric_fn: Any,
-        metric_kwargs: dict[str, torch.Tensor],
-        variable_names: list[str] | None = None,
-    ) -> bool:
-        """
-        Process a metric for a batch.
+    # def process_batch_metric(
+    #     self,
+    #     metrics: dict[str, Any],
+    #     metric_config: BaseMetricConfig,
+    #     metric_fn: Any,
+    #     metric_kwargs: dict[str, torch.Tensor],
+    #     variable_names: list[str] | None = None,
+    # ) -> bool:
+    #     """
+    #     Process a metric for a batch.
 
-        Parameters
-        ----------
-        metrics : dict[str, Any]
-            Dictionary to store the computed metrics. Modified in-place by this function.
-        metric_config : BaseMetricConfig
-            Configuration object for the metric.
-        metric_fn : Any
-            Function to compute the metric.
-        metric_kwargs : dict[str, torch.Tensor]
-            Keyword arguments to pass to the metric function.
-        variable_names : list[str], optional
-            List of variable names corresponding to the metric values.
+    #     Parameters
+    #     ----------
+    #     metrics : dict[str, Any]
+    #         Dictionary to store the computed metrics. Modified in-place by this function.
+    #     metric_config : BaseMetricConfig
+    #         Configuration object for the metric.
+    #     metric_fn : Any
+    #         Function to compute the metric.
+    #     metric_kwargs : dict[str, torch.Tensor]
+    #         Keyword arguments to pass to the metric function.
+    #     variable_names : list[str], optional
+    #         List of variable names corresponding to the metric values.
 
-        Returns
-        -------
-        bool
-            True if the metric was processed, False if it was skipped due to shared running state.
-        """
-        variable_names = variable_names or []
-        allow_per_batch_evaluation = getattr(metric_fn, "allow_per_batch_evaluation", True)
-        shared_name = getattr(metric_fn, "shared_running_state_name", None)
-        if shared_name is not None and shared_name in metrics:
-            # already computed for this shared running state, skip processing
-            metrics[metric_config.unique_string()] = shared_name
-            return False
-        batch_metric_values = metric_fn(**metric_kwargs)
-        if allow_per_batch_evaluation:
-            metrics.update(per_variable_metrics(metric_config, batch_metric_values, variable_names))
-        elif shared_name is not None:
-            self.metric_config_mapping[shared_name] = metric_config
-            metrics[shared_name] = batch_metric_values
-            # Consider creating a ConsolidationPlaceholder(shared_name) class to make this more explicit.
-            metrics[metric_config.unique_string()] = shared_name  # Placeholder for consolidation
-        else:
-            metrics[metric_config.unique_string()] = batch_metric_values
-        return True
+    #     Returns
+    #     -------
+    #     bool
+    #         True if the metric was processed, False if it was skipped due to shared running state.
+    #     """
+    #     variable_names = variable_names or []
+    #     allow_per_batch_evaluation = getattr(metric_fn, "allow_per_batch_evaluation", True)
+    #     shared_name = getattr(metric_fn, "shared_running_state_name", None)
+    #     if shared_name is not None and shared_name in metrics:
+    #         # already computed for this shared running state, skip processing
+    #         metrics[metric_config.unique_string()] = shared_name
+    #         return False
+    #     batch_metric_values = metric_fn(**metric_kwargs)
+    #     if allow_per_batch_evaluation:
+    #         metrics.update(per_variable_metrics(metric_config, batch_metric_values, variable_names))
+    #     elif shared_name is not None:
+    #         self.metric_config_mapping[shared_name] = metric_config
+    #         metrics[shared_name] = batch_metric_values
+    #         # Consider creating a ConsolidationPlaceholder(shared_name) class to make this more explicit.
+    #         metrics[metric_config.unique_string()] = shared_name  # Placeholder for consolidation
+    #     else:
+    #         metrics[metric_config.unique_string()] = batch_metric_values
+    #     return True
 
     def evaluation_step(
         self,
@@ -526,20 +526,22 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
             target_physical = denormalize_crcm(target_data, variable_names, self.config.data.target_normalization)
             output_physical = denormalize_crcm(output, variable_names, self.config.data.target_normalization)
             for config in metric_configs:
-                _ = self.process_batch_metric(
+                _ = process_batch_metric(
                     metrics,
                     config,
                     metric_functions[config.to_key()],
                     {"target_data": target_physical, "output": output_physical},
                     variable_names=variable_names,
+                    metric_config_mapping=self.metric_config_mapping,
                 )
             for custom_metric in custom_metrics:
-                _ = self.process_batch_metric(
+                _ = process_batch_metric(
                     metrics,
                     custom_metric["config"],
                     custom_metric["function"],
                     {"target_data": target_physical, "output": output_physical},
                     variable_names=variable_names,
+                    metric_config_mapping=self.metric_config_mapping,
                 )
         self.running_consolidation(metrics, self.metric_config_mapping, batch_size=input_data.shape[0])
         return input_data, target_data, output

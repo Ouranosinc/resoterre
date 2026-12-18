@@ -1,9 +1,10 @@
-from typing import Literal
+from typing import Any, Literal
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 import torch
+from pydantic import create_model
 from scipy.stats import wasserstein_distance
 
 from resoterre.config import BasePlotConfig
@@ -13,6 +14,7 @@ from resoterre.config.metrics import (
     CCCConfig,
     MeanBiasConfig,
     RMSEConfig,
+    SpatioTemporalDistributionConfig,
     TemporalPowerSpectrumConfig,
     TemporalQuantileBiasConfig,
     TemporalQuantileBiasMapConfig,
@@ -784,3 +786,92 @@ def test_power_spectrum_reducer_uneven_batches_match_one_batch() -> None:
     torch.testing.assert_close(spectrum, metrics.mean_power_spectrum(series=series))
     assert spectrum.shape == (18, 3)
     torch.testing.assert_close(spectrum[:, 0], torch.arange(1, 19, dtype=torch.float32) / 37)
+
+
+class TestProcessBatchMetric:
+    def test_process_batch_metric(self):
+        local_metrics: dict[str, Any] = {}
+        _ = metrics.process_batch_metric(
+            local_metrics,
+            MeanBiasConfig(),
+            metrics.MeanBias(),
+            metric_kwargs={
+                "target_data": torch.full((4, 2, 8, 8), fill_value=2.0, dtype=torch.float32),
+                "output": torch.full((4, 2, 8, 8), fill_value=1.0, dtype=torch.float32),
+            },
+            variable_names=["tas", "pr"],
+        )
+        assert "tas/mean_bias" in local_metrics
+        assert "pr/mean_bias" in local_metrics
+        assert local_metrics["tas/mean_bias"] == -1.0
+        assert local_metrics["pr/mean_bias"] == -1.0
+
+    def test_process_batch_metric_shared_name(self):
+        local_metrics: dict[str, Any] = {}
+        metric_config_mapping: dict[str, BaseMetricConfig] = {}
+        _ = metrics.process_batch_metric(
+            local_metrics,
+            SpatioTemporalDistributionConfig(reservoir_size=1000),
+            metrics.SpatioTemporalDistribution(reservoir_size=1000),
+            metric_kwargs={
+                "target_data": torch.full((4, 2, 8, 8), fill_value=2.0, dtype=torch.float32),
+                "output": torch.full((4, 2, 8, 8), fill_value=1.0, dtype=torch.float32),
+            },
+            variable_names=["tas", "pr"],
+            metric_config_mapping=metric_config_mapping,
+        )
+        assert local_metrics["_reservoir_1000"][0].shape == (4, 2, 8, 8)
+        assert local_metrics["_reservoir_1000"][1].shape == (4, 2, 8, 8)
+        assert isinstance(metric_config_mapping["_reservoir_1000"], SpatioTemporalDistributionConfig)
+
+    def test_process_batch_metric_skip_shared_name(self):
+        local_metrics: dict[str, Any] = {}
+        _ = metrics.process_batch_metric(
+            local_metrics,
+            SpatioTemporalDistributionConfig(reservoir_size=1000),
+            metrics.SpatioTemporalDistribution(reservoir_size=1000),
+            metric_kwargs={
+                "target_data": torch.full((4, 2, 8, 8), fill_value=2.0, dtype=torch.float32),
+                "output": torch.full((4, 2, 8, 8), fill_value=1.0, dtype=torch.float32),
+            },
+            variable_names=["tas", "pr"],
+        )
+        result = metrics.process_batch_metric(
+            local_metrics,
+            TemporalQuantileBiasConfig(reservoir_size=1000, quantile=0.75),
+            metrics.TemporalQuantileBias(reservoir_size=1000, quantile=0.75),
+            metric_kwargs={
+                "target_data": torch.full((4, 2, 8, 8), fill_value=2.0, dtype=torch.float32),
+                "output": torch.full((4, 2, 8, 8), fill_value=1.0, dtype=torch.float32),
+            },
+            variable_names=["tas", "pr"],
+        )
+        assert result is False
+
+    def test_process_batch_metric_individual_unallowed_per_batch_evaluation(self):
+        # Creating an hypothetical case for now
+        DummyConfig = create_model(  # noqa: N806
+            "DummyConfig",
+            __base__=BaseMetricConfig,
+            name=(Literal["dummy"], "dummy"),
+        )
+
+        class DummyMetric(metrics.Metric):
+            name = "dummy"
+            allow_per_batch_evaluation = False
+
+            def __call__(self, target_data, output):
+                pass
+
+        local_metrics: dict[str, Any] = {}
+        _ = metrics.process_batch_metric(
+            local_metrics,
+            DummyConfig(),
+            DummyMetric(),
+            metric_kwargs={
+                "target_data": torch.full((4, 2, 8, 8), fill_value=2.0, dtype=torch.float32),
+                "output": torch.full((4, 2, 8, 8), fill_value=1.0, dtype=torch.float32),
+            },
+            variable_names=["tas", "pr"],
+        )
+        assert "dummy" in local_metrics

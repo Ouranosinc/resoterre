@@ -10,7 +10,6 @@ import numpy as np
 import pytest
 import torch
 import xarray
-from pydantic import create_model
 from torch.utils import data as td
 
 from resoterre.config import (
@@ -48,11 +47,7 @@ from resoterre.pipelines.crcm_emulator import crcm_emulator_training
 from resoterre.pipelines.crcm_emulator.crcm_emulator_zarr import PredictionZarrWriter
 from resoterre.pipelines.crcm_emulator.losses import AsymmetricMAELoss
 from resoterre.pipelines.crcm_emulator.metrics import (
-    MeanBias,
-    Metric,
     RunningMetrics,
-    SpatioTemporalDistribution,
-    TemporalQuantileBias,
     denormalize_crcm,
 )
 
@@ -1008,106 +1003,6 @@ def test_crcm_emulator_evaluate_saves_predictions():
         expected = denormalize_crcm(output, ["tas", "pr"])[0].numpy()
         np.testing.assert_allclose(saved["tas"].values[2], expected[0], rtol=1e-4)
         np.testing.assert_allclose(saved["pr"].values[2], expected[1], rtol=1e-4)
-
-
-class TestCRCMEmulatorTrainingProcessBatchMetric:
-    config = CRCMEmulatorConfig(
-        experiment_name="test",
-        preprocessing=CRCMEmulatorPreprocessingConfig(
-            gcm=CRCMEmulatorSourcePreprocessingConfig(path=Path.cwd()),
-            crcm=CRCMEmulatorSourcePreprocessingConfig(path=Path.cwd()),
-        ),
-        data=CRCMEmulatorDataConfig(crcm_variables=["tas", "pr"]),
-    )
-
-    def test_process_batch_metric(self):
-        runner = crcm_emulator_training.CRCMEmulatorTrainingFromConfig(config=self.config)
-        metrics: dict[str, Any] = {}
-        _ = runner.process_batch_metric(
-            metrics,
-            MeanBiasConfig(),
-            MeanBias(),
-            metric_kwargs={
-                "target_data": torch.full((4, 2, 8, 8), fill_value=2.0, dtype=torch.float32),
-                "output": torch.full((4, 2, 8, 8), fill_value=1.0, dtype=torch.float32),
-            },
-            variable_names=["tas", "pr"],
-        )
-        assert "tas/mean_bias" in metrics
-        assert "pr/mean_bias" in metrics
-        assert metrics["tas/mean_bias"] == -1.0
-        assert metrics["pr/mean_bias"] == -1.0
-
-    def test_process_batch_metric_shared_name(self):
-        runner = crcm_emulator_training.CRCMEmulatorTrainingFromConfig(config=self.config)
-        metrics: dict[str, Any] = {}
-        _ = runner.process_batch_metric(
-            metrics,
-            SpatioTemporalDistributionConfig(reservoir_size=1000),
-            SpatioTemporalDistribution(reservoir_size=1000),
-            metric_kwargs={
-                "target_data": torch.full((4, 2, 8, 8), fill_value=2.0, dtype=torch.float32),
-                "output": torch.full((4, 2, 8, 8), fill_value=1.0, dtype=torch.float32),
-            },
-            variable_names=["tas", "pr"],
-        )
-        assert metrics["_reservoir_1000"][0].shape == (4, 2, 8, 8)
-        assert metrics["_reservoir_1000"][1].shape == (4, 2, 8, 8)
-        assert isinstance(runner.metric_config_mapping["_reservoir_1000"], SpatioTemporalDistributionConfig)
-
-    def test_process_batch_metric_skip_shared_name(self):
-        runner = crcm_emulator_training.CRCMEmulatorTrainingFromConfig(config=self.config)
-        metrics: dict[str, Any] = {}
-        _ = runner.process_batch_metric(
-            metrics,
-            SpatioTemporalDistributionConfig(reservoir_size=1000),
-            SpatioTemporalDistribution(reservoir_size=1000),
-            metric_kwargs={
-                "target_data": torch.full((4, 2, 8, 8), fill_value=2.0, dtype=torch.float32),
-                "output": torch.full((4, 2, 8, 8), fill_value=1.0, dtype=torch.float32),
-            },
-            variable_names=["tas", "pr"],
-        )
-        result = runner.process_batch_metric(
-            metrics,
-            TemporalQuantileBiasConfig(reservoir_size=1000, quantile=0.75),
-            TemporalQuantileBias(reservoir_size=1000, quantile=0.75),
-            metric_kwargs={
-                "target_data": torch.full((4, 2, 8, 8), fill_value=2.0, dtype=torch.float32),
-                "output": torch.full((4, 2, 8, 8), fill_value=1.0, dtype=torch.float32),
-            },
-            variable_names=["tas", "pr"],
-        )
-        assert result is False
-
-    def test_process_batch_metric_individual_unallowed_per_batch_evaluation(self):
-        runner = crcm_emulator_training.CRCMEmulatorTrainingFromConfig(config=self.config)
-        # Creating an hypothetical case for now
-        DummyConfig = create_model(  # noqa: N806
-            "DummyConfig",
-            __base__=BaseMetricConfig,
-            name=(Literal["dummy"], "dummy"),
-        )
-
-        class DummyMetric(Metric):
-            name = "dummy"
-            allow_per_batch_evaluation = False
-
-            def __call__(self, target_data, output):
-                pass
-
-        metrics: dict[str, Any] = {}
-        _ = runner.process_batch_metric(
-            metrics,
-            DummyConfig(),
-            DummyMetric(),
-            metric_kwargs={
-                "target_data": torch.full((4, 2, 8, 8), fill_value=2.0, dtype=torch.float32),
-                "output": torch.full((4, 2, 8, 8), fill_value=1.0, dtype=torch.float32),
-            },
-            variable_names=["tas", "pr"],
-        )
-        assert "dummy" in metrics
 
 
 def test_reservoir_based_validation_metric_figures():

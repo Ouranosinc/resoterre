@@ -20,7 +20,7 @@ from resoterre.pipelines.crcm_emulator.metrics import (
     RunningMetrics,
     build_metrics,
     consolidation,
-    per_variable_metrics,
+    process_batch_metric,
     running_consolidation,
 )
 
@@ -182,13 +182,16 @@ def evaluate_precomputed_predictions(
             for batch in tqdm(data_loader, desc=desc):
                 target_tensor = batch["target"].to(device).float()
                 output_tensor = batch["output"].to(device).float()
-                batch_metrics = {}
+                batch_metrics: dict[str, Any] = {}
                 for config, metric_function in metrics.items():
-                    batch_metric_values = metric_function(target_tensor, output_tensor)
-                    if metric_function.allow_per_batch_evaluation:
-                        batch_metrics.update(per_variable_metrics(config, batch_metric_values, variable_names))
-                    else:
-                        batch_metrics[config.unique_string()] = batch_metric_values
+                    process_batch_metric(
+                        batch_metrics,
+                        config,
+                        metric_function,
+                        {"target_data": target_tensor, "output": output_tensor},
+                        variable_names=variable_names,
+                        metric_config_mapping=metric_config_mapping,
+                    )
                 running_consolidation(
                     running_metrics, batch_metrics, metric_config_mapping, batch_size=target_tensor.shape[0]
                 )

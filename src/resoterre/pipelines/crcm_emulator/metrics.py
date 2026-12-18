@@ -170,6 +170,58 @@ def per_variable_metrics(config: BaseMetricConfig, values: Any, variable_names: 
     }
 
 
+def process_batch_metric(
+    metrics: dict[str, Any],
+    metric_config: BaseMetricConfig,
+    metric_fn: Any,
+    metric_kwargs: dict[str, torch.Tensor],
+    variable_names: list[str] | None = None,
+    metric_config_mapping: dict[str, BaseMetricConfig] | None = None,
+) -> bool:
+    """
+    Process a metric for a batch.
+
+    Parameters
+    ----------
+    metrics : dict[str, Any]
+        Dictionary to store the computed metrics. Modified in-place by this function.
+    metric_config : BaseMetricConfig
+        Configuration object for the metric.
+    metric_fn : Any
+        Function to compute the metric.
+    metric_kwargs : dict[str, torch.Tensor]
+        Keyword arguments to pass to the metric function.
+    variable_names : list[str], optional
+        List of variable names corresponding to the metric values.
+    metric_config_mapping : dict[str, BaseMetricConfig], optional
+        Mapping from shared running state names to their corresponding metric configurations.
+
+    Returns
+    -------
+    bool
+        True if the metric was processed, False if it was skipped due to shared running state.
+    """
+    variable_names = variable_names or []
+    allow_per_batch_evaluation = getattr(metric_fn, "allow_per_batch_evaluation", True)
+    shared_name = getattr(metric_fn, "shared_running_state_name", None)
+    if shared_name is not None and shared_name in metrics:
+        # already computed for this shared running state, skip processing
+        metrics[metric_config.unique_string()] = shared_name
+        return False
+    batch_metric_values = metric_fn(**metric_kwargs)
+    if allow_per_batch_evaluation:
+        metrics.update(per_variable_metrics(metric_config, batch_metric_values, variable_names))
+    elif shared_name is not None:
+        if metric_config_mapping is not None:
+            metric_config_mapping[shared_name] = metric_config
+        metrics[shared_name] = batch_metric_values
+        # Consider creating a ConsolidationPlaceholder(shared_name) class to make this more explicit.
+        metrics[metric_config.unique_string()] = shared_name  # Placeholder for consolidation
+    else:
+        metrics[metric_config.unique_string()] = batch_metric_values
+    return True
+
+
 class RunningMetrics:
     """Class to manage running metrics."""
 
