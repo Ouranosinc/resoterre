@@ -1,137 +1,94 @@
 """Utilities for handling configuration classes."""
 
-from datetime import datetime
+import copy
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, TypeVar, cast
+from typing import Any
 
-from dacite import Config, from_dict
+import yaml
+from pydantic import BaseModel
 
 from resoterre.io_utils import get_yaml_dict
 
 
-T = TypeVar("T")
-
-default_dacite_config = Config(
-    type_hooks={Path: Path, datetime: datetime.fromisoformat, tuple[str, ...]: tuple}, check_types=False
-)
-
-known_configs: dict[str, Any] = {}
-
-
-def register_config(name: str, known_configs_dict: dict[str, Any] | None = None, overwrite: bool = False) -> Any:
+def apply_config_overrides(config_dict: dict[str, Any], overrides: Sequence[str]) -> dict[str, Any]:
     """
-    Decorator to register a configuration class with a given name.
+    Apply ``dotted.key=value`` overrides to a configuration dictionary.
 
     Parameters
     ----------
-    name : str
-        The name to register the configuration class under.
-    known_configs_dict : dict, optional
-        The dictionary to register the configuration class in. Defaults to the global known_configs.
-    overwrite : bool
-        Whether overwriting an existing configuration with the same name is allowed.
+    config_dict : dict[str, Any]
+        Base configuration dictionary. Not modified in place.
+    overrides : Sequence[str]
+        Override expressions of the form ``key.subkey=value``. Values are parsed with ``yaml.safe_load``, so
+        numbers, booleans, ``null``, lists, and mappings work as in YAML.
 
     Returns
     -------
-    decorator
-        A decorator that registers the configuration class.
+    dict[str, Any]
+        A deep copy of ``config_dict`` with all overrides applied.
+
+    Raises
+    ------
+    ValueError
+        If an override string is malformed, has an invalid YAML value, or attempts to traverse a non-mapping value.
     """
-    if known_configs_dict is None:
-        known_configs_dict = known_configs
+    updated = copy.deepcopy(config_dict)
+    for override in overrides:
+        key_path, sep, raw_value = override.partition("=")
+        key_path = key_path.strip()
+        if not sep or not key_path:
+            raise ValueError(f"Invalid override {override!r}: expected 'key.path=value'.")
+        keys = key_path.split(".")
+        if any(not key or key != key.strip() for key in keys):
+            raise ValueError(f"Invalid override key path {key_path!r} in {override!r}.")
+        try:
+            parsed_value = yaml.safe_load(raw_value)
+        except yaml.YAMLError as err:
+            raise ValueError(f"Invalid override value in {override!r}: {err}") from err
 
-    def decorator(cls: Any) -> Any:
-        """
-        Decorator function to register the class.
-
-        Parameters
-        ----------
-        cls : type
-            The configuration class to register.
-
-        Returns
-        -------
-        cls
-            The original class, unmodified.
-        """
-        if (name in known_configs_dict) and not overwrite:
-            raise ValueError(f"Config with name '{name}' already exists.")
-        known_configs_dict[name] = cls
-        return cls
-
-    return decorator
-
-
-def assign_custom_class_to_config_dict(
-    config_dict: dict[Any, Any], known_custom_config_dict: dict[str, Any] | None = None, type_key: str = "type"
-) -> None:
-    """
-    Recursively assign custom classes to a configuration dictionary.
-
-    Parameters
-    ----------
-    config_dict : dict
-        The configuration dictionary to process.
-    known_custom_config_dict : dict, optional
-        A dictionary mapping names to configuration classes. Defaults to the global known_configs.
-    type_key : str
-        The key in the configuration dictionary that indicates the class name to assign.
-
-    Returns
-    -------
-    None
-        The function modifies the config_dict in place.
-    """
-    known_custom_config_dict = known_custom_config_dict or known_configs
-    # Currently only supports nested dict, could consider supporting lists and tuples...
-    for key, value in config_dict.items():
-        if isinstance(value, dict):
-            if type_key in value:
-                cls = None
-                if value[type_key] in known_custom_config_dict:
-                    cls = known_custom_config_dict[value[type_key]]
-                if cls is None:
-                    raise ValueError(
-                        f"Unknown config type '{value[type_key]}' for key '{key}'. "
-                        f"Known types: {list(known_custom_config_dict.keys())}"
-                    )
-                config_dict[key] = from_dict(
-                    cls,
-                    {k: v for k, v in value.items() if k != type_key},
-                    config=default_dacite_config,
-                )
-            else:
-                assign_custom_class_to_config_dict(
-                    value, known_custom_config_dict=known_custom_config_dict, type_key=type_key
-                )
+        current: dict[str, Any] = updated
+        for idx, segment in enumerate(keys[:-1]):
+            if segment not in current or current[segment] is None:
+                current[segment] = {}
+            elif not isinstance(current[segment], dict):
+                parent_path = ".".join(keys[: idx + 1])
+                raise ValueError(f"Cannot override {key_path!r}: {parent_path!r} is not a mapping.")
+            current = current[segment]
+        current[keys[-1]] = parsed_value
+    return updated
 
 
-def config_from_yaml(
+def config_from_yaml[T: BaseModel](
     config_cls: type[T],
     yaml_obj: dict[str, Any] | Path | str,
-    known_custom_config_dict: dict[str, Any] | None = None,
-    type_key: str = "type",
+    remove_keys: list[str] | None = None,
+    overrides: Sequence[str] | None = None,
 ) -> T:
     """
-    Create a configuration object from a YAML object, handling custom classes.
+    Create a configuration object from a YAML object.
 
     Parameters
     ----------
     config_cls : type[T]
-        The configuration class to instantiate.
+        The pydantic configuration class to instantiate.
     yaml_obj : dict | Path | str
         The YAML object to convert.
-    known_custom_config_dict : dict, optional
-        A dictionary mapping names to configuration classes. Defaults to the global known_configs.
-    type_key : str
-        The key in the configuration dictionary that indicates the class name to assign.
+    remove_keys : list[str], optional
+        Keys to remove from the YAML object before creating the configuration object.
+    overrides : Sequence[str], optional
+        Override expressions of the form ``key.subkey=value`` applied before validation.
 
     Returns
     -------
     T
         An instance of the configuration class populated from the YAML object.
     """
-    config_dict = get_yaml_dict(yaml_obj)
-    assign_custom_class_to_config_dict(
-        config_dict, known_custom_config_dict=known_custom_config_dict, type_key=type_key
-    )
-    return cast(T, from_dict(config_cls, config_dict, config=default_dacite_config))
+    yaml_data = dict(get_yaml_dict(yaml_obj))
+    if remove_keys is not None:
+        for key in remove_keys:
+            yaml_data.pop(key, None)
+    if overrides:
+        yaml_data = apply_config_overrides(yaml_data, overrides)
+    config: T = config_cls.model_validate(yaml_data)
+    return config
