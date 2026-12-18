@@ -158,7 +158,7 @@ _definitions:
   violin_plot: &violin_plot
     figure_type: violin_plot
     figure_kwargs:
-      sampling_threshold: 5000
+      sampling_threshold: 5000  # Maximum number of samples to use for the violin plot
 
 training:
   nb_of_epochs: 20
@@ -176,9 +176,9 @@ training:
     - {name: wasserstein_distance}
     - {name: bias_map, plot: *default_plot}
     - {name: mean_bias}
-    - {name: temporal_quantile_bias, reservoir_size: 5000, quantile: 0.95}
-    - {name: temporal_quantile_bias_map, reservoir_size: 5000, quantile: 0.95, plot: *default_plot}
-    - {name: spatio_temporal_distribution, reservoir_size: 5000, plot: *violin_plot}
+    - {name: temporal_quantile_bias, reservoir_size: 1000, quantile: 0.95}
+    - {name: temporal_quantile_bias_map, reservoir_size: 1000, quantile: 0.95, plot: *default_plot}
+    - {name: spatio_temporal_distribution, reservoir_size: 1000, plot: *violin_plot}
     # Temporal power spectrum of target and prediction over a box of pixels (indices on the 576 x 576 grid, both ends
     # included; box_end: null goes to the image edge). Every stride-th pixel of the box is kept, in both directions.
     # Memory: pixels x days x 8 bytes on the device until the end of each period. This box is 400 pixels, about 18 MB;
@@ -203,9 +203,9 @@ inference:
     - {name: wasserstein_distance}
     - {name: bias_map, plot: *default_plot}
     - {name: mean_bias}
-    - {name: temporal_quantile_bias, reservoir_size: 5000, quantile: 0.95}
-    - {name: temporal_quantile_bias_map, reservoir_size: 5000, quantile: 0.95, plot: *default_plot}
-    - {name: spatio_temporal_distribution, reservoir_size: 5000, plot: *violin_plot}
+    - {name: temporal_quantile_bias, reservoir_size: 1000, quantile: 0.95}
+    - {name: temporal_quantile_bias_map, reservoir_size: 1000, quantile: 0.95, plot: *default_plot}
+    - {name: spatio_temporal_distribution, reservoir_size: 1000, plot: *violin_plot}
     - *temporal_power_spectrum
     - *days_above_threshold
     - *days_above_threshold_map
