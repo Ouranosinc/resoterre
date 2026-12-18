@@ -14,7 +14,7 @@ from torch.utils import data as td
 from tqdm import tqdm
 
 from resoterre.config import BaseMetricConfig, CRCMEmulatorConfig
-from resoterre.config.metrics import TemporalPowerSpectrumConfig
+from resoterre.config.metrics import SpatialPowerSpectrumConfig, TemporalPowerSpectrumConfig
 from resoterre.data_management.timeseries import MultiTimeseries
 from resoterre.datasets.cmip6.cmip6_variables import cmip6_variables
 from resoterre.datasets.crcm.crcm_variables import crcm_variables, is_unit_only_normalization
@@ -39,6 +39,7 @@ from resoterre.pipelines.crcm_emulator.metrics import (
     mean_power_spectrum,
     metrics_to_floats,
     per_variable_metrics,
+    radial_power_spectrum,
     running_consolidation,
 )
 from resoterre.plots.ml_sample_plot import balanced_ml_sample_figure
@@ -46,6 +47,50 @@ from resoterre.plots.ml_sample_plot import balanced_ml_sample_figure
 
 logger = logging.getLogger(__name__)
 progress_logger = CustomLogging(caller=logger)
+
+
+def read_gcm_cells(
+    dataset: CRCMEmulatorDataset, variable: str, cells_i: np.ndarray, cells_j: np.ndarray
+) -> torch.Tensor | None:
+    """
+    Read the raw GCM series of a period at the given cells.
+
+    Parameters
+    ----------
+    dataset : CRCMEmulatorDataset
+        Dataset of the period; its raw GCM zarr is read on the days of ``valid_time_idx``.
+    variable : str
+        Name of the GCM variable.
+    cells_i : np.ndarray
+        Indices of the GCM cells along rlat.
+    cells_j : np.ndarray
+        Indices of the GCM cells along rlon.
+
+    Returns
+    -------
+    torch.Tensor | None
+        Series of shape (days, len(cells_i), len(cells_j)), or None if the variable is missing from a GCM zarr of the
+        period.
+
+    Notes
+    -----
+    The simulations of the period are joined end to end, in the order the unshuffled loader yields them.
+    """
+    series_parts = []
+    for gcm_str, time_pairs in dataset.valid_time_idx.items():
+        # Every simulation has an entry, empty when it has no day in this period.
+        if not time_pairs:
+            continue
+        gcm_dataset = dataset.get_open_dataset("gcm", gcm_str)
+        if variable not in gcm_dataset:
+            return None
+        gcm_indices = [gcm_idx for gcm_idx, _ in time_pairs]
+        gcm_variable = gcm_dataset[variable]
+        time_dim, i_dim, j_dim = gcm_variable.dims
+        part = gcm_variable.isel({time_dim: gcm_indices, i_dim: cells_i, j_dim: cells_j}).values
+        series_parts.append(part)
+    series = torch.from_numpy(np.concatenate(series_parts, axis=0))
+    return series
 
 
 class CRCMEmulatorTrainingFromConfig(NNTraining):
@@ -595,7 +640,7 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
 
     def add_gcm_power_spectra(self, results: dict[str, Any], dataset: CRCMEmulatorDataset, key: str | None) -> None:
         """
-        Append the GCM power as a fourth column to each temporal power spectrum of ``results``, in place.
+        Append the GCM power as a fourth column to each power spectrum of ``results``, in place.
 
         Parameters
         ----------
@@ -609,12 +654,15 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
         Notes
         -----
         The GCM cells are the cells under the kept pixels, each counted once. The GCM is read from the zarr before any
-        normalization, so it is in physical units whatever the target normalization.
+        normalization, so it is in physical units whatever the target normalization. The spatial GCM spectrum uses
+        the GCM spacing (``grid_spacing_km * coarsen_factor``), so its rows are the first rows of the target's; the
+        rows past the GCM Nyquist wavenumber are NaN.
         """
         coarsen_factor = cast(int, self.config.data.coarsen_factor)
         for name, value in list(results.items()):
             config = self.metric_config_mapping.get(name)
-            if not isinstance(config, TemporalPowerSpectrumConfig) or not isinstance(value, torch.Tensor):
+            spectrum_configs = (TemporalPowerSpectrumConfig, SpatialPowerSpectrumConfig)
+            if not isinstance(config, spectrum_configs) or not isinstance(value, torch.Tensor):
                 continue
             cache_name = f"{name}_{key}"
             gcm_power = None
@@ -632,29 +680,42 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
                 if config.box_end is not None:
                     i_stop = config.box_end[0] + 1
                     j_stop = config.box_end[1] + 1
-                cells_i = np.unique(np.arange(config.box_start[0], i_stop, config.stride) // coarsen_factor)
-                cells_j = np.unique(np.arange(config.box_start[1], j_stop, config.stride) // coarsen_factor)
-                # simulations of one period are joined end to end, in the order the unshuffled loader yields them
-                series_parts = []
-                missing_in = None
-                for gcm_str, time_pairs in dataset.valid_time_idx.items():
-                    # every simulation has an entry, empty when it has no day in this period
-                    if not time_pairs:
-                        continue
-                    gcm_dataset = dataset.get_open_dataset("gcm", gcm_str)
-                    if variable not in gcm_dataset:
-                        missing_in = gcm_str
-                        break
-                    gcm_indices = [gcm_idx for gcm_idx, _ in time_pairs]
-                    gcm_variable = gcm_dataset[variable]
-                    time_dim, i_dim, j_dim = gcm_variable.dims
-                    part = gcm_variable.isel({time_dim: gcm_indices, i_dim: cells_i, j_dim: cells_j}).values
-                    series_parts.append(part.reshape(len(gcm_indices), -1))
-                if missing_in is not None:
-                    logger.warning("No GCM curve for %s: %s is not in the GCM zarr of %s.", name, variable, missing_in)
+                box_edges = (config.box_start[0], config.box_start[1], i_stop, j_stop)
+                is_aligned = all(edge % coarsen_factor == 0 for edge in box_edges)
+                if isinstance(config, SpatialPowerSpectrumConfig) and not is_aligned:
+                    logger.warning(
+                        "No GCM curve for %s: box not aligned to the GCM cells (coarsen factor %d).",
+                        name,
+                        coarsen_factor,
+                    )
                     continue
-                series = torch.from_numpy(np.concatenate(series_parts, axis=0))
-                gcm_power = mean_power_spectrum(series[:, :, None])[:, 1]
+                # The spatial spectrum keeps every pixel, so it reads every cell under the box.
+                stride = 1
+                if isinstance(config, TemporalPowerSpectrumConfig):
+                    stride = config.stride
+                cells_i = np.unique(np.arange(config.box_start[0], i_stop, stride) // coarsen_factor)
+                cells_j = np.unique(np.arange(config.box_start[1], j_stop, stride) // coarsen_factor)
+                series = read_gcm_cells(dataset=dataset, variable=variable, cells_i=cells_i, cells_j=cells_j)
+                if series is None:
+                    logger.warning("No GCM curve for %s: %s is missing from a GCM zarr of the period.", name, variable)
+                    continue
+                if isinstance(config, TemporalPowerSpectrumConfig):
+                    pixel_series = series.reshape(series.shape[0], -1, 1)
+                    gcm_power = mean_power_spectrum(pixel_series)[:, 1]
+                else:
+                    gcm_spacing_km = config.grid_spacing_km * coarsen_factor
+                    gcm_wavenumbers, psd = radial_power_spectrum(fields=series, grid_spacing_km=gcm_spacing_km)
+                    nb_of_gcm_rows = gcm_wavenumbers.shape[0]
+                    model_wavenumbers = value[:nb_of_gcm_rows, 0].cpu().double()
+                    same_bins = nb_of_gcm_rows <= value.shape[0] and torch.allclose(
+                        gcm_wavenumbers.double(), model_wavenumbers, rtol=1e-4
+                    )
+                    if not same_bins:
+                        logger.warning("No GCM curve for %s: GCM wavenumbers differ from the model's.", name)
+                        continue
+                    # The model's rows go to the target's Nyquist; the GCM ones stop at its own.
+                    gcm_power = torch.full((value.shape[0],), torch.nan, dtype=psd.dtype)
+                    gcm_power[:nb_of_gcm_rows] = psd.mean(dim=0)
             if key is not None:
                 self.gcm_power_spectra[cache_name] = gcm_power
             if gcm_power.shape[0] != value.shape[0]:

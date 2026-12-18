@@ -1,4 +1,5 @@
 import tempfile
+import warnings
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -183,4 +184,55 @@ def test_power_spectrum_plot_default_domain_is_temporal() -> None:
     assert figure.axes[0].get_ylabel() == "power"
     assert figure.axes[-1].get_xlabel() == "frequency [cycles/day]"
     assert figure.axes[0].child_axes[0].get_xlabel() == "period"
+    plt.close(figure)
+
+
+def test_log_bin_mean_ignores_nan_rows_of_a_curve() -> None:
+    # Two bins: edges 1, 2.83, 8, so frequencies 1-2 go to the first bin and 3-8 to the second.
+    frequency = np.arange(1.0, 9.0)
+    power = np.column_stack([np.arange(1.0, 9.0), np.arange(1.0, 9.0)])
+    power[4:, 1] = np.nan
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _, bin_power = nd_plots.log_bin_mean(frequency=frequency, power=power, nb_of_bins=2)
+
+    np.testing.assert_allclose(bin_power[:, 0], [1.5, 5.5])
+    # The second bin straddles the end of the curve: it keeps the mean of its finite rows (3 and 4).
+    np.testing.assert_allclose(bin_power[:, 1], [1.5, 3.5])
+
+
+def test_log_bin_mean_all_nan_bin_stays_nan_without_warning() -> None:
+    frequency = np.arange(1.0, 9.0)
+    power = np.column_stack([np.arange(1.0, 9.0), np.arange(1.0, 9.0)])
+    power[2:, 1] = np.nan
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _, bin_power = nd_plots.log_bin_mean(frequency=frequency, power=power, nb_of_bins=2)
+
+    assert bin_power[0, 1] == 1.5
+    assert np.isnan(bin_power[1, 1])
+
+
+def test_power_spectrum_plot_gcm_column_padded_with_nan() -> None:
+    nb_of_rows = 288
+    nb_of_gcm_rows = 36
+    wavenumber = np.arange(1, nb_of_rows + 1) / (576 * 12.2)
+    power = np.random.rand(nb_of_rows, 3) + 0.1
+    power[nb_of_gcm_rows:, 2] = np.nan
+    plot_data = np.column_stack([wavenumber, power])
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        figure = nd_plots.power_spectrum_plot(plot_data, "Test", domain="spatial")
+
+    ax = figure.axes[0]
+    assert legend_labels(ax) == ["target (CRCM)", "prediction", "GCM"]
+    gcm_smoothed = ax.get_lines()[-1]
+    gcm_x = np.asarray(gcm_smoothed.get_xdata())
+    gcm_y = np.asarray(gcm_smoothed.get_ydata())
+    assert np.isfinite(gcm_y).any()
+    assert gcm_x[np.isfinite(gcm_y)].max() >= wavenumber[nb_of_gcm_rows - 1] * 0.9
+    assert np.isnan(gcm_y[gcm_x > wavenumber[nb_of_gcm_rows + 5]]).all()
     plt.close(figure)

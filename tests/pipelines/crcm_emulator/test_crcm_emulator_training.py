@@ -41,7 +41,7 @@ from resoterre.pipelines.crcm_emulator import crcm_emulator_training
 from resoterre.pipelines.crcm_emulator.crcm_emulator_zarr import PredictionZarrWriter
 from resoterre.pipelines.crcm_emulator.diagnostics_output import save_diagnostics
 from resoterre.pipelines.crcm_emulator.losses import AsymmetricMAELoss
-from resoterre.pipelines.crcm_emulator.metrics import denormalize_crcm
+from resoterre.pipelines.crcm_emulator.metrics import denormalize_crcm, radial_power_spectrum
 
 
 def test_crcm_emulator_training():
@@ -1154,7 +1154,8 @@ def test_validation_and_evaluate_report_the_spatial_power_spectrum():
             update={"validation_periods": {"historical": [datetime(2000, 1, 1), datetime(2000, 3, 4)]}}
         )
         runner.config = runner.config.model_copy(update={"data": data, "training": training, "inference": inference})
-        runner.dataset = CRCMEmulatorMockDataset(num_samples=10, tile_size=128, coarsen_factor=4)
+        # The fake GCM zarr holds tas only, so pr keeps target and prediction only.
+        runner.dataset = _MockDatasetWithGCM()
         runner.init_unet()
         runner.experiment_logger.experiment = MagicMock()
         data_loader = td.DataLoader(runner.dataset, batch_size=4, shuffle=False)
@@ -1168,9 +1169,19 @@ def test_validation_and_evaluate_report_the_spatial_power_spectrum():
         results = runner.evaluate(data_loader)
         paths = save_diagnostics(results, Path(tmp_dir), "test_validation", runner.metric_config_mapping)
 
+        nb_of_gcm_rows = nb_of_rows // 4
+        tas_name, pr_name = names
+        tas_validation = runner.validation_diagnostics[f"{tas_name}_historical"]
+        tas_evaluation = results[tas_name]
+        assert tas_validation.shape == (nb_of_rows, 4)
+        assert tas_evaluation.shape == (nb_of_rows, 4)
+        assert torch.isfinite(tas_evaluation[:nb_of_gcm_rows, 3]).all()
+        assert torch.isnan(tas_evaluation[nb_of_gcm_rows:, 3]).all()
+        torch.testing.assert_close(tas_validation[:, 3], tas_evaluation[:, 3], equal_nan=True)
+        assert runner.validation_diagnostics[f"{pr_name}_historical"].shape == (nb_of_rows, 3)
+        assert results[pr_name].shape == (nb_of_rows, 3)
+        assert np.isnan(np.load(Path(tmp_dir, f"test_validation_{tas_name.replace('/', '_')}.npy"))).any()
         for name in names:
-            assert runner.validation_diagnostics[f"{name}_historical"].shape == (nb_of_rows, 3)
-            assert results[name].shape == (nb_of_rows, 3)
             torch.testing.assert_close(results[name][:, 0], torch.arange(1, nb_of_rows + 1) / (128 * 12.2))
             assert Path(tmp_dir, f"test_validation_{name.replace('/', '_')}.npy") in paths
             assert Path(tmp_dir, f"test_validation_{name.replace('/', '_')}.png") in paths
@@ -1179,5 +1190,125 @@ def test_validation_and_evaluate_report_the_spatial_power_spectrum():
         ]
         spectrum_figures = [figure for figure in logged_figures if "spatial_power_spectrum" in figure]
         assert sorted(spectrum_figures) == sorted(f"validation_{name}_historical" for name in names)
-        # No GCM curve for the spatial spectrum until stage 02.
-        assert not runner.gcm_power_spectra
+        assert set(runner.gcm_power_spectra) == {f"{tas_name}_historical"}
+
+
+class _FakePlaneWaveGCMDataset:
+    """GCM zarr stand-in: a plane wave of 4 cycles across the 32 x 32 cells, amplitude changing each day."""
+
+    num_days = 6
+    num_cells = 32
+    cycles = 4
+
+    def __init__(self, axis: str) -> None:
+        time = np.arange(self.num_days + 3)  # 3 extra days, so that gcm indices differ from row numbers
+        positions = np.arange(self.num_cells)
+        wave = np.sin(2 * np.pi * self.cycles * positions / self.num_cells)
+        field = np.broadcast_to(wave[None, :], (self.num_cells, self.num_cells))
+        if axis == "rlat":
+            field = field.T
+        data = (1.0 + time[:, None, None]) * field[None]
+        self.gcm = xarray.Dataset({"tas": (("time", "rlat", "rlon"), data)})
+        self.valid_time_idx = {"GCM_ssp245_r1": [(gcm_idx, gcm_idx - 2) for gcm_idx in range(2, 2 + self.num_days)]}
+
+    def get_open_dataset(self, dataset_type: str, key: str) -> xarray.Dataset:
+        return self.gcm
+
+
+def _spatial_stage_01_result(tile_size: int, grid_spacing_km: float) -> torch.Tensor:
+    nb_of_rows = tile_size // 2
+    wavenumbers = torch.arange(1, nb_of_rows + 1, dtype=torch.float32) / (tile_size * grid_spacing_km)
+    return torch.column_stack([wavenumbers, torch.ones(nb_of_rows), torch.ones(nb_of_rows)])
+
+
+@pytest.mark.parametrize("axis", ["rlon", "rlat"])  # type: ignore[untyped-decorator]
+def test_add_gcm_power_spectra_appends_the_spatial_spectrum_of_the_gcm(axis: str) -> None:
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        runner = _two_variable_runner(tmp_dir, CRCMEmulatorLossConfig())  # tile_size 128, coarsen_factor 4
+    config = SpatialPowerSpectrumConfig()
+    name = config.unique_string("tas")
+    runner.metric_config_mapping = {name: config}
+    stage_01_result = _spatial_stage_01_result(tile_size=128, grid_spacing_km=config.grid_spacing_km)
+    results: dict[str, Any] = {name: stage_01_result, "tas/rmse": 1.0}
+    dataset = _FakePlaneWaveGCMDataset(axis=axis)
+
+    runner.add_gcm_power_spectra(results=results, dataset=dataset, key=None)
+
+    nb_of_gcm_rows = _FakePlaneWaveGCMDataset.num_cells // 2
+    assert results["tas/rmse"] == 1.0
+    assert results[name].shape == (128 // 2, 4)
+    assert torch.equal(results[name][:, :3], stage_01_result)
+    gcm_column = results[name][:, 3]
+    assert torch.isfinite(gcm_column[:nb_of_gcm_rows]).all()
+    assert torch.isnan(gcm_column[nb_of_gcm_rows:]).all()
+    assert gcm_column[:nb_of_gcm_rows].argmax().item() == _FakePlaneWaveGCMDataset.cycles - 1
+    fields = torch.from_numpy(dataset.gcm["tas"].values[2 : 2 + _FakePlaneWaveGCMDataset.num_days])
+    _, expected_psd = radial_power_spectrum(fields=fields, grid_spacing_km=config.grid_spacing_km * 4)
+    torch.testing.assert_close(gcm_column[:nb_of_gcm_rows], expected_psd.mean(dim=0).float())
+
+
+def test_add_gcm_power_spectra_caches_the_spatial_spectrum_per_period_key() -> None:
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        runner = _two_variable_runner(tmp_dir, CRCMEmulatorLossConfig())
+    config = SpatialPowerSpectrumConfig()
+    name = config.unique_string("tas")
+    runner.metric_config_mapping = {name: config}
+    dataset = _FakePlaneWaveGCMDataset(axis="rlon")
+    dataset.get_open_dataset = MagicMock(return_value=dataset.gcm)  # type: ignore[method-assign]
+    stage_01_result = _spatial_stage_01_result(tile_size=128, grid_spacing_km=config.grid_spacing_km)
+
+    first_results: dict[str, Any] = {name: stage_01_result}
+    runner.add_gcm_power_spectra(results=first_results, dataset=dataset, key="historical")
+    second_results: dict[str, Any] = {name: stage_01_result}
+    runner.add_gcm_power_spectra(results=second_results, dataset=dataset, key="historical")
+
+    assert dataset.get_open_dataset.call_count == 1
+    torch.testing.assert_close(second_results[name], first_results[name], equal_nan=True)
+    assert set(runner.gcm_power_spectra) == {f"{name}_historical"}
+
+
+@pytest.mark.parametrize(
+    ("config", "result_spacing_km", "warning_text"),
+    [
+        (SpatialPowerSpectrumConfig(box_start=(2, 0)), 12.2, "not aligned"),
+        (SpatialPowerSpectrumConfig(box_end=(127, 125)), 12.2, "not aligned"),
+        (SpatialPowerSpectrumConfig(), 10.0, "wavenumbers"),
+    ],
+    ids=["unaligned_start", "unaligned_end", "wavenumber_mismatch"],
+)
+def test_add_gcm_power_spectra_keeps_three_spatial_curves_and_warns_when_the_gcm_does_not_fit(
+    config, result_spacing_km, warning_text, caplog
+):
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        runner = _two_variable_runner(tmp_dir, CRCMEmulatorLossConfig())  # tile_size 128, coarsen_factor 4
+    name = config.unique_string("tas")
+    runner.metric_config_mapping = {name: config}
+    stage_01_result = _spatial_stage_01_result(tile_size=128, grid_spacing_km=result_spacing_km)
+    results: dict[str, Any] = {name: stage_01_result}
+
+    with caplog.at_level("WARNING"):
+        runner.add_gcm_power_spectra(results=results, dataset=_FakePlaneWaveGCMDataset(axis="rlon"), key="historical")
+
+    assert results[name] is stage_01_result
+    warnings = [record.getMessage() for record in caplog.records if record.levelname == "WARNING"]
+    assert any(name in message and warning_text in message for message in warnings)
+    assert not runner.gcm_power_spectra
+
+
+def test_read_gcm_cells_joins_simulations_and_skips_empty_ones() -> None:
+    dataset: Any = _FakePlaneWaveGCMDataset(axis="rlon")
+    dataset.valid_time_idx = {"GCM_historical_r1": [], "GCM_ssp245_r1": [(3, 0), (5, 1)], "GCM_ssp245_r2": [(4, 2)]}
+
+    series = crcm_emulator_training.read_gcm_cells(
+        dataset=dataset, variable="tas", cells_i=np.array([1, 2]), cells_j=np.array([0, 3, 4])
+    )
+
+    assert series is not None
+    expected = dataset.gcm["tas"].values[[3, 5, 4]][:, [1, 2]][:, :, [0, 3, 4]]
+    np.testing.assert_array_equal(series.numpy(), expected)
+    assert (
+        crcm_emulator_training.read_gcm_cells(
+            dataset=dataset, variable="pr", cells_i=np.array([1]), cells_j=np.array([1])
+        )
+        is None
+    )

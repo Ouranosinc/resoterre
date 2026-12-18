@@ -1,5 +1,6 @@
 """Module for plotting n-dimensional data (1D, 2D, etc.) using Matplotlib."""
 
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -280,7 +281,8 @@ def log_bin_mean(frequency: np.ndarray, power: np.ndarray, nb_of_bins: int) -> t
 
     Notes
     -----
-    Empty bins are dropped, so a spectrum with few frequencies keeps its points instead of gaining gaps.
+    Empty bins are dropped, so a spectrum with few frequencies keeps its points instead of gaining gaps. NaN power
+    (e.g. a GCM curve past its Nyquist wavenumber) is ignored; a bin with no finite value stays NaN.
     """
     log_start = np.log10(frequency[0])
     log_end = np.log10(frequency[-1])
@@ -293,7 +295,10 @@ def log_bin_mean(frequency: np.ndarray, power: np.ndarray, nb_of_bins: int) -> t
     for one_bin in np.unique(bin_of_frequency):
         in_bin = bin_of_frequency == one_bin
         bin_frequency.append(frequency[in_bin].mean())
-        bin_power.append(power[in_bin].mean(axis=0))
+        with warnings.catch_warnings():
+            # All-NaN bins are expected past the end of a shorter curve.
+            warnings.simplefilter("ignore", category=RuntimeWarning)
+            bin_power.append(np.nanmean(power[in_bin], axis=0))
     return np.array(bin_frequency), np.array(bin_power)
 
 
