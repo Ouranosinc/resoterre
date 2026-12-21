@@ -41,6 +41,7 @@ from resoterre.data_generators.crcm_emulator_mock_dataset import CRCMEmulatorMoc
 from resoterre.data_management.data_io import SampleReservoir
 from resoterre.data_management.timeseries import MultiTimeseries
 from resoterre.datasets.crcm.crcm_variables import crcm_variables
+from resoterre.hybrid_data_loaders.crcm_emulator_data_loader import CRCMEmulatorDataset
 from resoterre.logging_utils import start_root_logger
 from resoterre.ml.network_manager import NeuralNetworksManager
 from resoterre.ml.neural_networks_unet import UNet
@@ -1119,6 +1120,8 @@ class _FakeGCMDataset:
     def get_open_dataset(self, dataset_type: str, key: str) -> xarray.Dataset:
         return self.gcm
 
+    read_gcm_cells = CRCMEmulatorDataset.read_gcm_cells
+
 
 def test_add_gcm_power_spectra_appends_the_spectrum_of_the_cells_under_the_box():
     with tempfile.TemporaryDirectory() as tmp_dir:
@@ -1197,6 +1200,8 @@ class _MockDatasetWithGCM(CRCMEmulatorMockDataset):
 
     def get_open_dataset(self, dataset_type: str, key: str) -> xarray.Dataset:
         return self.gcm
+
+    read_gcm_cells = CRCMEmulatorDataset.read_gcm_cells
 
 
 def test_validation_and_evaluate_report_the_gcm_curve():
@@ -1319,6 +1324,9 @@ class _FakePlaneWaveGCMDataset:
     def get_open_dataset(self, dataset_type: str, key: str) -> xarray.Dataset:
         return self.gcm
 
+    # The real reader, so the GCM curve tests go through it.
+    read_gcm_cells = CRCMEmulatorDataset.read_gcm_cells
+
 
 def _spatial_stage_01_result(tile_size: int, grid_spacing_km: float) -> torch.Tensor:
     nb_of_rows = tile_size // 2
@@ -1378,8 +1386,10 @@ def test_add_gcm_power_spectra_caches_the_spatial_spectrum_per_period_key() -> N
         (SpatialPowerSpectrumConfig(box_start=(2, 0)), 12.2, "not aligned"),
         (SpatialPowerSpectrumConfig(box_end=(127, 125)), 12.2, "not aligned"),
         (SpatialPowerSpectrumConfig(), 10.0, "wavenumbers"),
+        # 12 x 12 target pixels are 3 x 3 GCM cells: fine for the target, too small for the GCM.
+        (SpatialPowerSpectrumConfig(box_end=(11, 11)), 12.2, "too small"),
     ],
-    ids=["unaligned_start", "unaligned_end", "wavenumber_mismatch"],
+    ids=["unaligned_start", "unaligned_end", "wavenumber_mismatch", "gcm_box_too_small"],
 )
 def test_add_gcm_power_spectra_keeps_three_spatial_curves_and_warns_when_the_gcm_does_not_fit(
     config, result_spacing_km, warning_text, caplog
@@ -1398,25 +1408,6 @@ def test_add_gcm_power_spectra_keeps_three_spatial_curves_and_warns_when_the_gcm
     warnings = [record.getMessage() for record in caplog.records if record.levelname == "WARNING"]
     assert any(name in message and warning_text in message for message in warnings)
     assert not runner.gcm_power_spectra
-
-
-def test_read_gcm_cells_joins_simulations_and_skips_empty_ones() -> None:
-    dataset: Any = _FakePlaneWaveGCMDataset(axis="rlon")
-    dataset.valid_time_idx = {"GCM_historical_r1": [], "GCM_ssp245_r1": [(3, 0), (5, 1)], "GCM_ssp245_r2": [(4, 2)]}
-
-    series = crcm_emulator_training.read_gcm_cells(
-        dataset=dataset, variable="tas", cells_i=np.array([1, 2]), cells_j=np.array([0, 3, 4])
-    )
-
-    assert series is not None
-    expected = dataset.gcm["tas"].values[[3, 5, 4]][:, [1, 2]][:, :, [0, 3, 4]]
-    np.testing.assert_array_equal(series.numpy(), expected)
-    assert (
-        crcm_emulator_training.read_gcm_cells(
-            dataset=dataset, variable="pr", cells_i=np.array([1]), cells_j=np.array([1])
-        )
-        is None
-    )
 
 
 def test_evaluate_by_key_reports_reservoir_metrics_per_variable(tmp_path: Path) -> None:

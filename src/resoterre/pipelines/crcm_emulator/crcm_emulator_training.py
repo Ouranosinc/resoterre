@@ -14,7 +14,11 @@ from torch.utils import data as td
 from tqdm import tqdm
 
 from resoterre.config import BaseMetricConfig, CRCMEmulatorConfig
-from resoterre.config.metrics import SpatialPowerSpectrumConfig, TemporalPowerSpectrumConfig
+from resoterre.config.metrics import (
+    MIN_SPATIAL_BOX_SIDE,
+    SpatialPowerSpectrumConfig,
+    TemporalPowerSpectrumConfig,
+)
 from resoterre.data_management.timeseries import MultiTimeseries
 from resoterre.datasets.cmip6.cmip6_variables import cmip6_variables
 from resoterre.datasets.crcm.crcm_variables import crcm_variables, is_unit_only_normalization
@@ -49,50 +53,6 @@ from resoterre.plots.ml_sample_plot import balanced_ml_sample_figure
 
 logger = logging.getLogger(__name__)
 progress_logger = CustomLogging(caller=logger)
-
-
-def read_gcm_cells(
-    dataset: CRCMEmulatorDataset, variable: str, cells_i: np.ndarray, cells_j: np.ndarray
-) -> torch.Tensor | None:
-    """
-    Read the raw GCM series of a period at the given cells.
-
-    Parameters
-    ----------
-    dataset : CRCMEmulatorDataset
-        Dataset of the period; its raw GCM zarr is read on the days of ``valid_time_idx``.
-    variable : str
-        Name of the GCM variable.
-    cells_i : np.ndarray
-        Indices of the GCM cells along rlat.
-    cells_j : np.ndarray
-        Indices of the GCM cells along rlon.
-
-    Returns
-    -------
-    torch.Tensor | None
-        Series of shape (days, len(cells_i), len(cells_j)), or None if the variable is missing from a GCM zarr of the
-        period.
-
-    Notes
-    -----
-    The simulations of the period are joined end to end, in the order the unshuffled loader yields them.
-    """
-    series_parts = []
-    for gcm_str, time_pairs in dataset.valid_time_idx.items():
-        # Every simulation has an entry, empty when it has no day in this period.
-        if not time_pairs:
-            continue
-        gcm_dataset = dataset.get_open_dataset("gcm", gcm_str)
-        if variable not in gcm_dataset:
-            return None
-        gcm_indices = [gcm_idx for gcm_idx, _ in time_pairs]
-        gcm_variable = gcm_dataset[variable]
-        time_dim, i_dim, j_dim = gcm_variable.dims
-        part = gcm_variable.isel({time_dim: gcm_indices, i_dim: cells_i, j_dim: cells_j}).values
-        series_parts.append(part)
-    series = torch.from_numpy(np.concatenate(series_parts, axis=0))
-    return series
 
 
 class CRCMEmulatorTrainingFromConfig(NNTraining):
@@ -748,13 +708,22 @@ class CRCMEmulatorTrainingFromConfig(NNTraining):
                         coarsen_factor,
                     )
                     continue
+                gcm_box_side = min(i_stop - config.box_start[0], j_stop - config.box_start[1]) // coarsen_factor
+                if isinstance(config, SpatialPowerSpectrumConfig) and gcm_box_side < MIN_SPATIAL_BOX_SIDE:
+                    logger.warning(
+                        "No GCM curve for %s: box too small on the GCM grid (%d cells, at least %d).",
+                        name,
+                        gcm_box_side,
+                        MIN_SPATIAL_BOX_SIDE,
+                    )
+                    continue
                 # The spatial spectrum keeps every pixel, so it reads every cell under the box.
                 stride = 1
                 if isinstance(config, TemporalPowerSpectrumConfig):
                     stride = config.stride
                 cells_i = np.unique(np.arange(config.box_start[0], i_stop, stride) // coarsen_factor)
                 cells_j = np.unique(np.arange(config.box_start[1], j_stop, stride) // coarsen_factor)
-                series = read_gcm_cells(dataset=dataset, variable=variable, cells_i=cells_i, cells_j=cells_j)
+                series = dataset.read_gcm_cells(variable=variable, cells_i=cells_i, cells_j=cells_j)
                 if series is None:
                     logger.warning("No GCM curve for %s: %s is missing from a GCM zarr of the period.", name, variable)
                     continue

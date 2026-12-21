@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import torch
 import xarray
 from torch.utils import data as td
 
@@ -205,6 +206,46 @@ class CRCMEmulatorDataset(td.Dataset):  # type: ignore[misc]
             del open_datasets[oldest_key]
         open_datasets[key] = xarray.open_dataset(zarr_paths[key], engine="zarr", decode_times=decode_times_as_cftime)
         return open_datasets[key]
+
+    def read_gcm_cells(self, variable: str, cells_i: np.ndarray, cells_j: np.ndarray) -> torch.Tensor | None:
+        """
+        Read the raw GCM series of the dataset's period at the given cells.
+
+        Parameters
+        ----------
+        variable : str
+            Name of the GCM variable.
+        cells_i : np.ndarray
+            Indices of the GCM cells along rlat.
+        cells_j : np.ndarray
+            Indices of the GCM cells along rlon.
+
+        Returns
+        -------
+        torch.Tensor | None
+            Series of shape (days, len(cells_i), len(cells_j)), or None if the variable is missing from a GCM zarr of
+            the period.
+
+        Notes
+        -----
+        The days are those of ``valid_time_idx``, the simulations joined end to end in the order the unshuffled loader
+        yields them. The values are read before any normalization, so they are in physical units.
+        """
+        series_parts = []
+        for gcm_str, time_pairs in self.valid_time_idx.items():
+            # Every simulation has an entry, empty when it has no day in this period.
+            if not time_pairs:
+                continue
+            gcm_dataset = self.get_open_dataset("gcm", gcm_str)
+            if variable not in gcm_dataset:
+                return None
+            gcm_indices = [gcm_idx for gcm_idx, _ in time_pairs]
+            gcm_variable = gcm_dataset[variable]
+            time_dim, i_dim, j_dim = gcm_variable.dims
+            part = gcm_variable.isel({time_dim: gcm_indices, i_dim: cells_i, j_dim: cells_j}).values
+            series_parts.append(part)
+        series = torch.from_numpy(np.concatenate(series_parts, axis=0))
+        return series
 
     def input_first_block_as_2d_channels(self, xarray_dataset_gcm: xarray.Dataset, gcm_idx: int) -> np.ndarray:
         """
