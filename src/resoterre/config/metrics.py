@@ -266,3 +266,63 @@ class TemporalPowerSpectrumConfig(BaseMetricConfig):
     stride: int = 8
 
     result_kind: ClassVar[str] = "curves"
+
+
+# The symmetric Hann window is zero at both ends, so a side of 2 pixels gives a NaN spectrum; 4 gives 2 rings.
+MIN_SPATIAL_BOX_SIDE = 4
+
+
+class SpatialPowerSpectrumConfig(BaseMetricConfig):
+    """
+    Spatial power spectrum metric configuration.
+
+    Attributes
+    ----------
+    variables : tuple[str, ...], optional
+        List of variables to compute the metric for. Default is all variables.
+    plot : PlotConfig, optional
+        Plot configuration for the metric.
+    name : Literal["spatial_power_spectrum"]
+        Name of the spatial power spectrum metric.
+    box_start : tuple[int, int]
+        Pixel indices (i, j) of the first pixel of the box, included.
+    box_end : tuple[int, int], optional
+        Pixel indices (i, j) of the last pixel of the box, included. Default is up to the image edge. The box must
+        be at least ``MIN_SPATIAL_BOX_SIDE`` pixels on each side.
+    grid_spacing_km : float
+        Grid spacing in km. Default is 0.11 degrees of the CRCM rotated grid (0.11 x 111.2 km); it is nominal, the
+        true rlon spacing shrinks toward the top and bottom of the tile.
+    """
+
+    name: Literal["spatial_power_spectrum"] = "spatial_power_spectrum"
+    box_start: tuple[int, int] = (0, 0)
+    box_end: tuple[int, int] | None = None
+    grid_spacing_km: float = 12.2
+
+    result_kind: ClassVar[str] = "curves"
+
+    @model_validator(mode="after")  # type: ignore[untyped-decorator]
+    def _check_box_size(self) -> Self:
+        """
+        Reject boxes too small for a spectrum.
+
+        Returns
+        -------
+        Self
+            The validated configuration.
+
+        Raises
+        ------
+        ValueError
+            If a side of the box is shorter than ``MIN_SPATIAL_BOX_SIDE`` pixels.
+        """
+        if self.box_end is None:
+            return self
+        height = self.box_end[0] - self.box_start[0] + 1
+        width = self.box_end[1] - self.box_start[1] + 1
+        if min(height, width) < MIN_SPATIAL_BOX_SIDE:
+            raise ValueError(
+                f"The spatial power spectrum box must be at least {MIN_SPATIAL_BOX_SIDE} pixels on each side, "
+                f"got {height} x {width}."
+            )
+        return self

@@ -196,3 +196,30 @@ def test_getstate_strips_open_datasets_and_spawn_dataloader_works(tmp_path: Path
         assert batches[0]["target"].shape == (2, 1, 8, 8)
     finally:
         dataset.close()
+
+
+class _FakeGCMZarrDataset:
+    """Holds one GCM zarr stand-in and the dataset's time pairs, with the real ``read_gcm_cells``."""
+
+    def __init__(self) -> None:
+        rng = np.random.default_rng(seed=0)
+        self.gcm = xarray.Dataset({"tas": (("time", "rlat", "rlon"), rng.random((8, 6, 6)))})
+        self.valid_time_idx = {"GCM_historical_r1": [], "GCM_ssp245_r1": [(3, 0), (5, 1)], "GCM_ssp245_r2": [(4, 2)]}
+
+    def get_open_dataset(self, dataset_type: str, key: str) -> xarray.Dataset:
+        return self.gcm
+
+    read_gcm_cells = CRCMEmulatorDataset.read_gcm_cells
+
+
+def test_read_gcm_cells_joins_simulations_and_skips_empty_ones() -> None:
+    # Any: the fake is not a CRCMEmulatorDataset, but has everything read_gcm_cells uses.
+    dataset: Any = _FakeGCMZarrDataset()
+
+    series = dataset.read_gcm_cells(variable="tas", cells_i=np.array([1, 2]), cells_j=np.array([0, 3, 4]))
+    missing = dataset.read_gcm_cells(variable="pr", cells_i=np.array([1]), cells_j=np.array([1]))
+
+    assert series is not None
+    expected = dataset.gcm["tas"].values[[3, 5, 4]][:, [1, 2]][:, :, [0, 3, 4]]
+    np.testing.assert_array_equal(series.numpy(), expected)
+    assert missing is None

@@ -741,6 +741,61 @@ def mean_power_spectrum(series: torch.Tensor) -> torch.Tensor:
     return spectrum[1:]
 
 
+def radial_power_spectrum(fields: torch.Tensor, grid_spacing_km: float) -> tuple[torch.Tensor, torch.Tensor]:
+    """
+    Compute the radially averaged spatial power spectral density of each 2D field.
+
+    Parameters
+    ----------
+    fields : torch.Tensor
+        Fields of shape (..., ny, nx).
+    grid_spacing_km : float
+        Grid spacing in km, the same along both axes.
+
+    Returns
+    -------
+    wavenumbers : torch.Tensor
+        Wavenumbers in cycles/km, of shape (K,), with ``K = min(ny, nx) // 2``. The zero wavenumber is dropped.
+    psd : torch.Tensor
+        Power spectral density in units^2 km^2, of shape (..., K).
+
+    Notes
+    -----
+    The mean of each field is removed and a 2D Hann window applied before the FFT, so that the jump between opposite
+    edges does not leak into the small scales. The density normalization makes white noise of variance ``s^2`` flat
+    at ``s^2 * grid_spacing_km^2``, whatever the grid size. Row ``r`` (1-based) averages the 2D wavenumbers with
+    ``round(|k| / dk) == r``, where ``dk = 1 / (min(ny, nx) * grid_spacing_km)``; wavenumbers beyond ``K`` (the
+    corners of the 2D spectrum) are dropped.
+    """
+    ny, nx = fields.shape[-2:]
+    nb_of_bins = min(ny, nx) // 2
+    bin_width = 1.0 / (min(ny, nx) * grid_spacing_km)
+
+    anomaly = fields - fields.mean(dim=(-2, -1), keepdim=True)
+    window_y = torch.hann_window(ny, periodic=False, dtype=fields.dtype, device=fields.device)
+    window_x = torch.hann_window(nx, periodic=False, dtype=fields.dtype, device=fields.device)
+    window = torch.outer(window_y, window_x)
+    normalization = grid_spacing_km**2 / (ny * nx * window.square().mean())
+    psd_2d = torch.fft.fft2(anomaly * window).abs().square() * normalization
+
+    wavenumber_y = torch.fft.fftfreq(ny, d=grid_spacing_km, device=fields.device)
+    wavenumber_x = torch.fft.fftfreq(nx, d=grid_spacing_km, device=fields.device)
+    wavenumber_2d = torch.sqrt(wavenumber_y[:, None].square() + wavenumber_x[None, :].square())
+    bins = torch.round(wavenumber_2d / bin_width).long().flatten()
+    # Wavenumbers beyond the last complete annulus all go to one extra bin, dropped below.
+    bins = bins.clamp(max=nb_of_bins + 1)
+
+    psd_flat = psd_2d.flatten(start_dim=-2).reshape(-1, ny * nx)
+    bin_sums = torch.zeros(psd_flat.shape[0], nb_of_bins + 2, dtype=psd_flat.dtype, device=fields.device)
+    bin_sums.index_add_(1, bins, psd_flat)
+    bin_counts = torch.bincount(bins, minlength=nb_of_bins + 2)
+    bin_means = bin_sums[:, 1 : nb_of_bins + 1] / bin_counts[1 : nb_of_bins + 1]
+
+    psd = bin_means.reshape(*fields.shape[:-2], nb_of_bins)
+    wavenumbers = torch.arange(1, nb_of_bins + 1, dtype=fields.dtype, device=fields.device) * bin_width
+    return wavenumbers, psd
+
+
 class PowerSpectrumReducer:
     """Keep the batches of a daily series, then compute its temporal power spectrum at the end."""
 
@@ -1360,6 +1415,68 @@ class TemporalPowerSpectrum(Metric):
         return series.transpose(0, 1)
 
 
+class SpatialPowerSpectrum(Metric):
+    """
+    Spatial power spectrum of the target and of the output over a box of pixels, averaged over the days.
+
+    Parameters
+    ----------
+    box_start : tuple[int, int]
+        Pixel indices (i, j) of the first pixel of the box, included.
+    box_end : tuple[int, int], optional
+        Pixel indices (i, j) of the last pixel of the box, included. Default is up to the image edge.
+    grid_spacing_km : float
+        Grid spacing in km, see ``radial_power_spectrum``.
+
+    Notes
+    -----
+    Each day's spectrum is complete, so each call returns the batch-mean spectrum and the sample-weighted mean
+    reducer averages it over the days.
+    """
+
+    name = "spatial_power_spectrum"
+
+    def __init__(
+        self, box_start: tuple[int, int] = (0, 0), box_end: tuple[int, int] | None = None, grid_spacing_km: float = 12.2
+    ):
+        i_stop = None
+        j_stop = None
+        if box_end is not None:
+            i_stop = box_end[0] + 1
+            j_stop = box_end[1] + 1
+        self.i_slice = slice(box_start[0], i_stop)
+        self.j_slice = slice(box_start[1], j_stop)
+        self.grid_spacing_km = grid_spacing_km
+
+    def __call__(self, target_data: torch.Tensor, output: torch.Tensor) -> torch.Tensor:
+        """
+        Compute the batch-mean spatial power spectrum of the target and of the output.
+
+        Parameters
+        ----------
+        target_data : torch.Tensor
+            The ground truth data, of shape (batch, variables, rlat, rlon).
+        output : torch.Tensor
+            The model output data, same shape as ``target_data``.
+
+        Returns
+        -------
+        torch.Tensor
+            Spectrum of shape (variables, K, 3): wavenumber in cycles/km, target PSD, output PSD.
+        """
+        box = torch.stack(
+            [target_data[:, :, self.i_slice, self.j_slice], output[:, :, self.i_slice, self.j_slice]], dim=-1
+        )
+        # Curves on the first axis; float32 because torch.fft does not support half precision on every device.
+        fields = box.movedim(-1, 0).float()
+        wavenumbers, psd = radial_power_spectrum(fields=fields, grid_spacing_km=self.grid_spacing_km)
+        batch_mean_psd = psd.mean(dim=1)
+        curves = batch_mean_psd.permute(1, 2, 0)
+        nb_of_variables = curves.shape[0]
+        wavenumber_column = wavenumbers.expand(nb_of_variables, -1)[..., None]
+        return torch.cat([wavenumber_column, curves], dim=-1)
+
+
 # Metrics that can be selected by name in ``training.validation_metrics`` and ``inference.evaluation_metrics``.
 AVAILABLE_METRICS: dict[str, type[Metric]] = {
     "min": MinMetric,
@@ -1377,6 +1494,7 @@ AVAILABLE_METRICS: dict[str, type[Metric]] = {
     TemporalQuantileBiasMap.name: TemporalQuantileBiasMap,
     TemporalQuantileBias.name: TemporalQuantileBias,
     TemporalPowerSpectrum.name: TemporalPowerSpectrum,
+    SpatialPowerSpectrum.name: SpatialPowerSpectrum,
 }
 
 

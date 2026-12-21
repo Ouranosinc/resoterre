@@ -536,7 +536,7 @@ class NNTraining(ABC):
                         if timeseries.values
                     }
 
-    def plot_data_transform(self, plot_data: Any) -> Any:
+    def plot_data_transform(self, plot_data: Any, name: str) -> Any:
         """
         Transform the plot data before visualization.
 
@@ -544,6 +544,8 @@ class NNTraining(ABC):
         ----------
         plot_data : Any
             The raw plot data.
+        name : str
+            Name of the result, a key of ``metric_config_mapping``.
 
         Returns
         -------
@@ -601,7 +603,7 @@ class NNTraining(ABC):
             plot_kwargs = self.diagnostic_plot_kwargs(key, figure_type=plot_config.figure_type)
             figure = figure_dispatcher(
                 figure_type=plot_config.figure_type,
-                data=self.plot_data_transform(plot_data),
+                data=self.plot_data_transform(plot_data, name=key),
                 title=plot_kwargs.get("title", ""),
                 figure_kwargs={**plot_config.figure_kwargs, **{k: v for k, v in plot_kwargs.items() if k != "title"}},
             )

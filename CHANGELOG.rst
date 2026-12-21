@@ -10,6 +10,8 @@ Contributors: Francis Charette-Migneault (:user:`fmigneault`), Blaise Gauvin St-
 
 Changes
 ^^^^^^^
+* Add a ``spatial_power_spectrum`` metric: radially averaged spatial power spectra of target, prediction and GCM (:issue:`216`, :pull:`263`).
+* Save every power spectrum result as a ``.npy`` file next to its figure in ``04_inference.py`` and ``02_score_baselines.py`` (:issue:`261`, :pull:`263`).
 * Add spatio-temporal distribution metric (:issue:`197`, :pull:`238`)
 * Add support for shared running validation state across metrics (:pull:`238`)
 * Add a ``temporal_power_spectrum`` metric comparing target, prediction and GCM power over a box of pixels, plotted on log-log axes (:issue:`196`, :pull:`253`).
