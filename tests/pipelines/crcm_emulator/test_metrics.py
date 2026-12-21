@@ -902,6 +902,19 @@ def test_spatial_power_spectrum_box_selection() -> None:
     torch.testing.assert_close(spectrum[1, :, 2], 4 * psd[:, 1].mean(dim=0))
 
 
+@pytest.mark.parametrize(  # type: ignore[untyped-decorator]
+    ("box_start", "box_end"),
+    [((0, 0), (1, 9)), ((4, 4), (13, 6)), ((5, 5), (4, 9))],
+    ids=["two_rows", "three_columns", "end_before_start"],
+)
+def test_spatial_power_spectrum_config_rejects_boxes_narrower_than_4_pixels(
+    box_start: tuple[int, int], box_end: tuple[int, int]
+) -> None:
+    # A symmetric Hann window of 2 pixels is all zeros, so the spectrum would be NaN.
+    with pytest.raises(ValueError, match="at least 4 pixels"):
+        SpatialPowerSpectrumConfig(box_start=box_start, box_end=box_end)
+
+
 def test_spatial_power_spectrum_variables_filter() -> None:
     config = SpatialPowerSpectrumConfig(variables=("pr",))
     values = torch.zeros(2, 4, 3)
